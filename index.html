@@ -168,7 +168,7 @@
 </div>
 </section>
 <section class="card queueCard"><div class="sectiontitle"><h2>Scheduled posts</h2><span class="pill"><span id="queueCount">0</span></span></div><div id="scheduleList" class="list"></div></section><footer class="foot">smpost</footer></main><script>
-var KEY='smp_workspace_v1',DB='smp_media_v1',SEARCH_KEY='smp_search_api_v1',SEARCH_API=localStorage.getItem(SEARCH_KEY)||'',state={posts:[],destinations:[],labels:{}},mediaFiles=[],selectedDestinationIds=new Set(),searchResults=[];
+var KEY='smp_workspace_v1',DB='smp_media_v1',SEARCH_KEY='smp_search_api_v1',SEARCH_API=localStorage.getItem(SEARCH_KEY)||'https://smpost-search-api.mycamp.workers.dev',state={posts:[],destinations:[],labels:{}},mediaFiles=[],selectedDestinationIds=new Set(),searchResults=[];
 function $(id){return document.getElementById(id)}function uid(){return self.crypto&&crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2)}function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}function names(p){return {facebook:'Facebook',instagram:'Instagram',tiktok:'TikTok',telegram:'Telegram',x:'X',linkedin:'LinkedIn',youtube:'YouTube',pinterest:'Pinterest',other:'Other'}[p]||p}
 function today(){var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
 function persist(){try{localStorage.setItem(KEY,JSON.stringify(state));return true}catch(e){alert('Browser storage is full. Export a backup and remove older plans.');return false}}
