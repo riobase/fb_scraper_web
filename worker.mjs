@@ -117,8 +117,10 @@ function topicMatches(query, title, description) {
   const descriptionText = String(description || "").toLowerCase();
   const matchesTerm = function (text, term) {
     if (text.includes(term)) return true;
-    // A short stem catches common topic variants such as education/educator.
-    return term.length >= 7 && text.includes(term.slice(0, 5));
+    // Stems and closely related terms keep topic matching useful across wording.
+    if (term.length >= 7 && text.includes(term.slice(0, 5))) return true;
+    if (term === "education") return /educat|teacher|school|classroom|learning|academic|student/i.test(text);
+    return false;
   };
   const titleMatches = terms.filter(function (term) { return matchesTerm(titleText, term); }).length;
   const descriptionMatches = terms.filter(function (term) { return matchesTerm(descriptionText, term); }).length;
@@ -550,10 +552,10 @@ export default {
         results = collect(rawResults);
         if (results.length < requestedLimit && requestedLimit <= 20) {
           const expandedHints = {
-            "facebook:group": "Facebook groups to join public communities",
-            "instagram:profile": "Instagram educators influencers accounts",
-            "tiktok:profile": "TikTok educators teachers creators",
-            "telegram:group": "Telegram group invite links",
+            "facebook:group": "Facebook groups for teachers educators to join",
+            "instagram:profile": "Instagram teacher educator accounts to follow",
+            "tiktok:profile": "TikTok teacher educator accounts to follow",
+            "telegram:group": "Telegram education study teacher group invite links",
             "telegram:channel": "Telegram channel invite links"
           };
           const expandedQuery = (query + " " + (expandedHints[platform + ":" + targetType] || hint) +
