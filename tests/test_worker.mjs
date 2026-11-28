@@ -94,6 +94,32 @@ test("live probe exposes raw Purili results and accepted platform URLs", async (
   } finally { globalThis.fetch = originalFetch; }
 });
 
+
+test("extracts real platform links from indexed directory page context", async () => {
+  const searchQueries = [];
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/api/context") {
+      return new Response(JSON.stringify({
+        title: "Education communities",
+        content: "Join the public education group at https://www.facebook.com/groups/education-hub and follow https://www.instagram.com/educationdaily/."
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    const query = parsed.searchParams.get("q");
+    searchQueries.push(query);
+    if (query.startsWith("site:")) return json([]);
+    return json([{ title: "Education communities", url: "https://directory.example/education", description: "A list of education communities." }]);
+  };
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(searchQueries.length, 2);
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://www.facebook.com/groups/education-hub/");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("provider HTTP errors are surfaced instead of reported as empty matches", async () => {
   globalThis.fetch = async () => new Response("blocked", { status: 503 });
   try {
