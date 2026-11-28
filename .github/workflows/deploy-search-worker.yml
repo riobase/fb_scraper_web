@@ -59,15 +59,16 @@ jobs:
           node --input-type=module <<'NODE'
           const endpoint = "https://smpost-search-api.mycamp.workers.dev/api/discover";
           const targets = [
-            { platform: "facebook", type: "group" },
-            { platform: "instagram", type: "profile" },
-            { platform: "tiktok", type: "profile" },
-            { platform: "telegram", type: "group" }
+            { platform: "facebook", type: "group", q: "education" },
+            { platform: "facebook", type: "group", q: "fitness" },
+            { platform: "instagram", type: "profile", q: "education" },
+            { platform: "tiktok", type: "profile", q: "education" },
+            { platform: "telegram", type: "group", q: "education" }
           ];
           const lines = ["## Live social destination search: education", "", "| Destination | HTTP | Real destinations returned |", "|---|---:|---:|"];
           for (const target of targets) {
             const params = new URLSearchParams({
-              q: "education", platform: target.platform, type: target.type, limit: "20"
+              q: target.q || "education", platform: target.platform, type: target.type, limit: "20"
             });
             const controller = new AbortController();
             const timeout = setTimeout(() => controller.abort(), 45000);
@@ -78,7 +79,7 @@ jobs:
               const payload = await response.json();
               const results = Array.isArray(payload.results) ? payload.results : [];
               console.log(JSON.stringify({
-                destination: target.platform + ":" + target.type,
+                destination: target.platform + ":" + target.type + ":" + (target.q || "education"),
                 status: response.status,
                 returned: payload.returned ?? results.length,
                 error: payload.detail || payload.error || null,
@@ -86,11 +87,11 @@ jobs:
                   title: item.title, url: item.url, snippet: item.snippet
                 }))
               }));
-              lines.push("| " + target.platform + " " + target.type + " | " + response.status + " | " +
+              lines.push("| " + target.platform + " " + target.type + " (" + (target.q || "education") + ") | " + response.status + " | " +
                 (payload.returned ?? results.length) + " |");
             } catch (error) {
               console.log(JSON.stringify({ destination: target.platform + ":" + target.type, error: String(error) }));
-              lines.push("| " + target.platform + " " + target.type + " | failed | failed |");
+              lines.push("| " + target.platform + " " + target.type + " (" + (target.q || "education") + ") | failed | failed |");
             } finally {
               clearTimeout(timeout);
             }

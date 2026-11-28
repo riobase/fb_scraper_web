@@ -162,6 +162,7 @@ function allowedDestinationUrl(value, platform, targetType) {
 
   const path = parsed.pathname.replace(/\/+$/, "") || "/";
   if (platform === "telegram" && /^\/(?:share|i|proxy|login)(?:\/|$)/i.test(path)) return "";
+  if (platform === "telegram" && /(?:^|&)start=/i.test(parsed.search.slice(1))) return "";
   if (platform === "instagram" && targetType === "profile") {
     if (!/^\/(?!p$|reel$|tv$|explore$|stories$|direct$|accounts$|about$|developer$)[^/]+$/i.test(path)) return "";
   }
@@ -622,7 +623,7 @@ export default {
         ok: true,
         service: "smpost-search-api",
         search_configured: true,
-        search_provider: "Purili public search API"
+        search_provider: "Public search indexes (Purili, Google, Bing, Jina, Reddit)"
       };
       // Optional live probe used by deployment validation; normal status checks stay cheap.
       if (url.searchParams.get("probe") === "1") {
