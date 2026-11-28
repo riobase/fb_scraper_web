@@ -191,59 +191,115 @@ function extractRssResults(xml) {
     .filter(function (item) { return item.title && item.url; });
 }
 
+function extractGoogleResults(html) {
+  const source = String(html || "");
+  if (/\/sorry\/|unusual traffic|captcha/i.test(source)) {
+    throw new Error("Google search challenged this request");
+  }
+  const results = [];
+  for (const match of source.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)) {
+    const attrs = match[1] || "";
+    const body = match[2] || "";
+    if (!/<h3\b/i.test(body)) continue;
+    const hrefMatch = attrs.match(/\bhref\s*=\s*(["'])(.*?)\1/i);
+    if (!hrefMatch) continue;
+    const titleMatch = body.match(/<h3\b[^>]*>([\s\S]*?)<\/h3>/i);
+    const title = stripMarkup(titleMatch ? titleMatch[1] : body);
+    const url = unwrapSearchUrl(decodeEntities(hrefMatch[2]));
+    if (!title || !url) continue;
+    results.push({ title, url, snippet: stripMarkup(body).slice(0, 600) });
+  }
+  return results;
+}
+
+function extractBingResults(html) {
+  const source = String(html || "");
+  if (/captcha|verify you are human|temporarily blocked/i.test(source)) {
+    throw new Error("Bing search challenged this request");
+  }
+  const results = [];
+  for (const block of source.matchAll(/<li\b[^>]*class=["'][^"']*\bb_algo\b[^"']*["'][^>]*>([\s\S]*?)<\/li\s*>/gi)) {
+    const item = block[1] || "";
+    const anchor = item.match(/<h2\b[^>]*>[\s\S]*?<a\b([^>]*)>([\s\S]*?)<\/a>/i);
+    if (!anchor) continue;
+    const hrefMatch = anchor[1].match(/\bhref\s*=\s*(["'])(.*?)\1/i);
+    if (!hrefMatch) continue;
+    const title = stripMarkup(anchor[2]);
+    const paragraph = item.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i);
+    const url = unwrapSearchUrl(decodeEntities(hrefMatch[2]));
+    if (!title || !url) continue;
+    results.push({ title, url, snippet: stripMarkup(paragraph ? paragraph[1] : "").slice(0, 600) });
+  }
+  return results;
+}
+
+async function fetchSearchPage(provider, query, offset) {
+  const url = provider === "google"
+    ? new URL("https://www.google.com/search")
+    : new URL("https://www.bing.com/search");
+  url.searchParams.set("q", query);
+  if (provider === "google") {
+    url.searchParams.set("num", "100");
+    url.searchParams.set("start", String(offset));
+    url.searchParams.set("hl", "en");
+    url.searchParams.set("filter", "0");
+  } else {
+    url.searchParams.set("count", "50");
+    url.searchParams.set("first", String(offset + 1));
+    url.searchParams.set("setlang", "en-US");
+  }
+  const upstream = await fetch(url.toString(), {
+    headers: {
+      "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "accept-language": "en-US,en;q=0.9",
+      "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    },
+    cf: { cacheTtl: 0, cacheEverything: false }
+  });
+  if (!upstream.ok) throw new Error(provider + " search returned HTTP " + upstream.status);
+  const html = await upstream.text();
+  const parsed = provider === "google" ? extractGoogleResults(html) : extractBingResults(html);
+  if (!parsed.length && /consent\.google|enable javascript|unusual traffic|captcha|verify you are human/i.test(html)) {
+    throw new Error(provider + " returned a consent or anti-bot page");
+  }
+  return parsed;
+}
+
 async function searchPublicWeb(query, limit, platform, targetType) {
   const results = [];
   const seen = new Set();
-  const seenPages = new Set();
-  const pageSize = 10;
+  const pageSize = 50;
+  const providers = ["google", "bing"];
+  const errors = [];
 
-  for (let offset = 0; offset < limit; offset += pageSize) {
-    const url = new URL(SEARCH_ENDPOINT);
-    url.searchParams.set("q", query);
-    url.searchParams.set("format", "rss");
-    url.searchParams.set("mkt", "en-US");
-    url.searchParams.set("setlang", "en-US");
-    url.searchParams.set("count", String(pageSize));
-    url.searchParams.set("first", String(offset + 1));
-
-    const upstream = await fetch(url.toString(), {
-      headers: {
-        "accept": "application/rss+xml, application/xml, text/xml, */*;q=0.9",
-        "accept-language": "en-US,en;q=0.9",
-        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-      },
-      cf: { cacheTtl: 0, cacheEverything: false }
-    });
-
-    if (!upstream.ok) {
-      throw new Error("Bing RSS search returned HTTP " + upstream.status);
+  for (const provider of providers) {
+    const providerResults = [];
+    for (let offset = 0; offset < limit; offset += pageSize) {
+      let pageResults;
+      try {
+        pageResults = await fetchSearchPage(provider, query, offset);
+      } catch (error) {
+        errors.push(String(error && error.message ? error.message : provider + " search failed"));
+        break;
+      }
+      if (!pageResults.length) break;
+      for (const item of pageResults) {
+        const canonical = allowedDestinationUrl(item.url, platform, targetType);
+        if (!canonical || seen.has(canonical)) continue;
+        seen.add(canonical);
+        providerResults.push(Object.assign({}, item, { url: canonical }));
+        if (providerResults.length >= limit) break;
+      }
+      if (providerResults.length >= limit || pageResults.length < pageSize) break;
     }
-
-    const feed = await upstream.text();
-    const pageResults = extractRssResults(feed);
-    if (!pageResults.length) break;
-
-    // Bing RSS usually provides only a small page. Stop if its "first" offset
-    // is ignored and the same feed page is returned again.
-    const pageSignature = pageResults.map(function (item) { return item.url; }).sort().join("\n");
-    if (seenPages.has(pageSignature)) break;
-    seenPages.add(pageSignature);
-
-    const matching = pageResults.filter(function (item) {
-      return !!allowedDestinationUrl(item.url, platform, targetType);
-    });
-
-    for (const item of matching) {
-      const canonical = allowedDestinationUrl(item.url, platform, targetType);
-      if (!canonical || seen.has(canonical)) continue;
-      seen.add(canonical);
-      results.push(Object.assign({}, item, { url: canonical }));
-      if (results.length >= limit) break;
-    }
-
-    if (pageResults.length < pageSize || results.length >= limit) break;
+    results.push(...providerResults);
+    if (results.length >= limit) break;
   }
-  return results;
+
+  if (!results.length && errors.length) {
+    throw new Error(errors.join("; ").slice(0, 240));
+  }
+  return results.slice(0, limit);
 }
 
 export default {
@@ -267,7 +323,7 @@ export default {
         ok: true,
         service: "smpost-search-api",
         search_configured: true,
-        search_provider: "Bing public RSS search"
+        search_provider: "Google and Bing public web search"
       };
       // Optional live probe used by deployment validation; normal status checks stay cheap.
       if (url.searchParams.get("probe") === "1") {
@@ -402,7 +458,7 @@ export default {
         location_relaxed: locationRelaxed,
         platform: platform,
         type: targetType,
-        source: "Bing public RSS search"
+        source: "Google and Bing public web search"
       }, 200, origin);
     } catch (error) {
       return responseJson({
