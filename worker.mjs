@@ -362,11 +362,25 @@ function extractBingResults(html) {
 }
 
 function extractJinaResults(text) {
+  const source = String(text || "");
   const results = [];
-  for (const match of String(text || "").matchAll(/\[([^\]]{1,240})\]\((https?:\/\/[^)\s]+)\)/g)) {
+  const seen = new Set();
+  for (const match of source.matchAll(/\[([^\]]{1,240})\]\((https?:\/\/[^)\s]+)\)/g)) {
     const title = stripMarkup(match[1]);
     const url = unwrapSearchUrl(decodeEntities(match[2]));
-    if (title && url) results.push({ title, url, snippet: "" });
+    if (title && url && !seen.has(url)) {
+      seen.add(url);
+      results.push({ title, url, snippet: "" });
+    }
+  }
+  // Reader output can also include plain destination URLs in its extracted text.
+  for (const match of source.matchAll(/https?:\/\/[^\s<>"')\]]+/g)) {
+    const url = unwrapSearchUrl(decodeEntities(match[0].replace(/[.,;:!?]+$/g, "")));
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    const before = source.slice(Math.max(0, match.index - 220), match.index);
+    const title = before.split("\n").map(function (line) { return line.replace(/^[#>*\-\s]+/, "").trim(); }).filter(Boolean).slice(-2).join(" ").slice(-240);
+    results.push({ title: title || url, url, snippet: before.slice(-500) });
   }
   return results;
 }
@@ -375,9 +389,12 @@ async function fetchFallbackSearchPage(provider, query) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 7000);
   try {
-    if (provider === "jina") {
-      const url = new URL("https://r.jina.ai/https://www.google.com/search");
-      url.searchParams.set("q", query);
+    if (provider.startsWith("jina")) {
+      const engine = provider === "jina-bing" ? "https://www.bing.com/search" :
+        provider === "jina-yahoo" ? "https://search.yahoo.com/search" :
+        "https://www.google.com/search";
+      const url = new URL("https://r.jina.ai/" + engine);
+      url.searchParams.set(provider === "jina-yahoo" ? "p" : "q", query);
       url.searchParams.set("num", "50");
       url.searchParams.set("hl", "en");
       const response = await fetch(url.toString(), {
@@ -411,52 +428,6 @@ async function fetchFallbackSearchPage(provider, query) {
     if (!response.ok) throw new Error(provider + " search returned HTTP " + response.status);
     const html = await response.text();
     return provider === "google" ? extractGoogleResults(html) : extractBingResults(html);
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-async function fetchRedditDestinationResults(query, platform, targetType, limit) {
-  const url = new URL("https://www.reddit.com/search.json");
-  url.searchParams.set("q", query + " " + platform + " " + targetType);
-  url.searchParams.set("limit", "50");
-  url.searchParams.set("sort", "relevance");
-  url.searchParams.set("raw_json", "1");
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 6500);
-  try {
-    const response = await fetch(url.toString(), {
-      headers: {
-        "accept": "application/json",
-        "user-agent": "Mozilla/5.0 (compatible; smpost-search-api/1.0; public destination discovery)"
-      },
-      signal: controller.signal,
-      cf: { cacheTtl: 0, cacheEverything: false }
-    });
-    if (!response.ok) throw new Error("Reddit search returned HTTP " + response.status);
-    const payload = await response.json();
-    const posts = payload && payload.data && Array.isArray(payload.data.children) ? payload.data.children : [];
-    const results = [];
-    const seen = new Set();
-    for (const child of posts) {
-      const post = child && child.data ? child.data : {};
-      const title = String(post.title || "").slice(0, 240);
-      const body = String(post.selftext || "");
-      if (!topicMatches(query, title, body)) continue;
-      const candidates = [String(post.url || ""), ...extractDestinationLinks(body)];
-      for (const candidate of candidates) {
-        const canonical = allowedDestinationUrl(candidate, platform, targetType);
-        if (!canonical || seen.has(canonical)) continue;
-        seen.add(canonical);
-        results.push({
-          title: title || canonical,
-          url: canonical,
-          snippet: body.slice(0, 600)
-        });
-        if (results.length >= limit) return results;
-      }
-    }
-    return results;
   } finally {
     clearTimeout(timeout);
   }
@@ -549,7 +520,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery) {
     }
   }
   if (directResults.length < limit && limit <= 100) {
-    for (const provider of ["google", "bing", "jina"]) {
+    for (const provider of (platform === "facebook" ? ["google", "bing", "jina", "jina-bing", "jina-yahoo"] : ["google", "bing", "jina"])) {
       let pageResults = [];
       try {
         pageResults = await fetchFallbackSearchPage(provider, query);
