@@ -314,7 +314,8 @@ function extractDestinationLinks(value) {
   });
 }
 
-async function searchPublicWeb(query, limit, platform, targetType) {
+async function searchPublicWeb(query, limit, platform, targetType, topicQuery) {
+  const relevanceQuery = topicQuery || query;
   const sourcePages = [];
   const sourceSeen = new Set();
   const directResults = [];
@@ -328,7 +329,7 @@ async function searchPublicWeb(query, limit, platform, targetType) {
       if (!sourceUrl || sourceSeen.has(sourceUrl)) continue;
       sourceSeen.add(sourceUrl);
       const directUrl = allowedDestinationUrl(sourceUrl, platform, targetType);
-      if (directUrl && topicMatches(query, item.title, item.description) && !directSeen.has(directUrl)) {
+      if (directUrl && topicMatches(relevanceQuery, item.title, item.description) && !directSeen.has(directUrl)) {
         directSeen.add(directUrl);
         directResults.push({
           title: String(item.title || directUrl).slice(0, 240),
@@ -382,7 +383,7 @@ async function searchPublicWeb(query, limit, platform, targetType) {
 
     for (const rawUrl of candidates) {
       const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
-      if (!canonical || !topicMatches(query, entry.source.title, entry.source.description) || directSeen.has(canonical)) continue;
+      if (!canonical || !topicMatches(relevanceQuery, entry.source.title, entry.source.description) || directSeen.has(canonical)) continue;
       directSeen.add(canonical);
       directResults.push({
         title: entry.source.title + " — " + new URL(canonical).pathname.replace(/\/+$/, ""),
@@ -510,12 +511,12 @@ export default {
         return results;
       };
 
-      let rawResults = await searchPublicWeb(searchQuery, candidateLimit, platform, targetType);
+      let rawResults = await searchPublicWeb(searchQuery, candidateLimit, platform, targetType, query);
       let results = collect(rawResults);
       let locationRelaxed = false;
       if (!results.length && location) {
         const broaderQuery = (scope + " " + query).trim();
-        rawResults = await searchPublicWeb(broaderQuery, candidateLimit, platform, targetType);
+        rawResults = await searchPublicWeb(broaderQuery, candidateLimit, platform, targetType, query);
         results = collect(rawResults);
         locationRelaxed = results.length > 0;
       }
@@ -533,10 +534,29 @@ export default {
         };
         const hint = hints[platform + ":" + targetType] || "";
         const naturalQuery = (query + " " + hint + (location && !locationRelaxed ? " " + location : "")).trim();
-        rawResults = await searchPublicWeb(naturalQuery, candidateLimit, platform, targetType);
+        rawResults = await searchPublicWeb(naturalQuery, candidateLimit, platform, targetType, query);
         results = collect(rawResults);
+        if (results.length < requestedLimit) {
+          const expandedHints = {
+            "facebook:group": "Facebook groups to join public communities",
+            "instagram:profile": "Instagram educators influencers accounts",
+            "tiktok:profile": "TikTok educators teachers creators",
+            "telegram:group": "Telegram group invite links",
+            "telegram:channel": "Telegram channel invite links"
+          };
+          const expandedQuery = (query + " " + (expandedHints[platform + ":" + targetType] || hint) +
+            (location && !locationRelaxed ? " " + location : "")).trim();
+          if (expandedQuery !== naturalQuery) {
+            const expandedResults = collect(await searchPublicWeb(expandedQuery, candidateLimit, platform, targetType, query));
+            const known = new Set(results.map(function (item) { return item.url; }));
+            for (const item of expandedResults) {
+              if (!known.has(item.url)) { results.push(item); known.add(item.url); }
+              if (results.length >= requestedLimit) break;
+            }
+          }
+        }
         if (!results.length && location) {
-          rawResults = await searchPublicWeb((query + " " + hint).trim(), candidateLimit, platform, targetType);
+          rawResults = await searchPublicWeb((query + " " + hint).trim(), candidateLimit, platform, targetType, query);
           results = collect(rawResults);
           locationRelaxed = results.length > 0;
         }
