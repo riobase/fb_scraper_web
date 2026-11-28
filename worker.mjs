@@ -321,6 +321,73 @@ function extractDestinationLinks(value) {
   });
 }
 
+function extractGoogleResults(html) {
+  const source = String(html || "");
+  if (/\/sorry\/|unusual traffic|captcha/i.test(source)) throw new Error("Google search challenged this request");
+  const results = [];
+  for (const match of source.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)) {
+    const attrs = match[1] || "";
+    const body = match[2] || "";
+    if (!/<h3\b/i.test(body)) continue;
+    const hrefMatch = attrs.match(/\bhref\s*=\s*(["'])(.*?)\1/i);
+    if (!hrefMatch) continue;
+    const titleMatch = body.match(/<h3\b[^>]*>([\s\S]*?)<\/h3>/i);
+    const title = stripMarkup(titleMatch ? titleMatch[1] : body);
+    const url = unwrapSearchUrl(decodeEntities(hrefMatch[2]));
+    if (title && url) results.push({ title, url, snippet: stripMarkup(body).slice(0, 600) });
+  }
+  return results;
+}
+
+function extractBingResults(html) {
+  const source = String(html || "");
+  if (/captcha|verify you are human|temporarily blocked/i.test(source)) throw new Error("Bing search challenged this request");
+  const results = [];
+  for (const block of source.matchAll(/<li\b[^>]*class=["'][^"']*\bb_algo\b[^"']*["'][^>]*>([\s\S]*?)<\/li\s*>/gi)) {
+    const item = block[1] || "";
+    const anchor = item.match(/<h2\b[^>]*>[\s\S]*?<a\b([^>]*)>([\s\S]*?)<\/a>/i);
+    if (!anchor) continue;
+    const hrefMatch = anchor[1].match(/\bhref\s*=\s*(["'])(.*?)\1/i);
+    if (!hrefMatch) continue;
+    const title = stripMarkup(anchor[2]);
+    const paragraph = item.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i);
+    const url = unwrapSearchUrl(decodeEntities(hrefMatch[2]));
+    if (title && url) results.push({ title, url, snippet: stripMarkup(paragraph ? paragraph[1] : "").slice(0, 600) });
+  }
+  return results;
+}
+
+async function fetchFallbackSearchPage(provider, query) {
+  const url = new URL(provider === "google" ? "https://www.google.com/search" : "https://www.bing.com/search");
+  url.searchParams.set("q", query);
+  if (provider === "google") {
+    url.searchParams.set("num", "50");
+    url.searchParams.set("hl", "en");
+    url.searchParams.set("filter", "0");
+  } else {
+    url.searchParams.set("count", "50");
+    url.searchParams.set("setlang", "en-US");
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6500);
+  try {
+    const response = await fetch(url.toString(), {
+      headers: {
+        "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "accept-language": "en-US,en;q=0.9",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+      },
+      signal: controller.signal,
+      cf: { cacheTtl: 0, cacheEverything: false }
+    });
+    if (!response.ok) throw new Error(provider + " search returned HTTP " + response.status);
+    const html = await response.text();
+    return provider === "google" ? extractGoogleResults(html) : extractBingResults(html);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function searchPublicWeb(query, limit, platform, targetType, topicQuery) {
   const relevanceQuery = topicQuery || query;
   const sourcePages = [];
@@ -405,6 +472,28 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery) {
         snippet: entry.source.description || ("Found on indexed page: " + entry.source.title)
       });
       if (directResults.length >= limit) return directResults.slice(0, limit);
+    }
+  }
+  if (directResults.length < limit && limit <= 100) {
+    for (const provider of ["google", "bing"]) {
+      let pageResults = [];
+      try {
+        pageResults = await fetchFallbackSearchPage(provider, query);
+      } catch (_) {
+        continue;
+      }
+      for (const item of pageResults) {
+        const canonical = allowedDestinationUrl(item.url, platform, targetType);
+        if (!canonical || !topicMatches(relevanceQuery, item.title, item.snippet) || directSeen.has(canonical)) continue;
+        directSeen.add(canonical);
+        directResults.push({
+          title: String(item.title || canonical).slice(0, 240),
+          url: canonical,
+          snippet: String(item.snippet || "").slice(0, 600)
+        });
+        if (directResults.length >= limit) break;
+      }
+      if (directResults.length >= limit) break;
     }
   }
   return directResults.slice(0, limit);
