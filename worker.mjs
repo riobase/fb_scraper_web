@@ -271,24 +271,12 @@ async function fetchPuriliContext(sourceUrl) {
   }
 }
 
-function extractDestinationLinks(value, platform) {
+function extractDestinationLinks(value) {
   const text = decodeEntities(String(value || ""));
-  const hostPatterns = {
-    facebook: "(?:www\\\\.)?facebook\\\\.com",
-    instagram: "(?:www\\\\.)?instagram\\\\.com",
-    tiktok: "(?:www\\\\.)?tiktok\\\\.com",
-    telegram: "(?:www\\\\.)?t\\\\.me",
-    x: "(?:www\\\\.)?(?:x\\\\.com|twitter\\\\.com)",
-    linkedin: "(?:www\\\\.)?linkedin\\\\.com",
-    youtube: "(?:(?:www\\\\.)?youtube\\\\.com|youtu\\\\.be)",
-    pinterest: "(?:www\\\\.)?pinterest\\\\.com"
-  };
-  const host = hostPatterns[platform];
-  if (!host) return [];
-  const pattern = new RegExp("https?:\\\\/\\\\/" + host + "\\\\/[A-Za-z0-9_@.+%~:/?&=#-]*", "gi");
-  const matches = text.match(pattern) || [];
-  return matches.map(function (item) {
-    return item.replace(/[.,;:!?]+$/g, "").replace(/[)\\]}]+$/g, "");
+  const pattern = /(?:https?:\/\/)?(?:www\.)?(?:facebook\.com|instagram\.com|tiktok\.com|t\.me|x\.com|twitter\.com|linkedin\.com|youtube\.com|youtu\.be|pinterest\.com)\/[^\s"'<>]+/gi;
+  return Array.from(text.matchAll(pattern)).map(function (match) {
+    const raw = match[0].replace(/[.,;:!?]+$/g, "").replace(/[)\]}]+$/g, "");
+    return /^https?:\/\//i.test(raw) ? raw : "https://" + raw;
   });
 }
 
@@ -346,7 +334,7 @@ async function searchPublicWeb(query, limit, platform, targetType) {
 
   for (const entry of contexts) {
     if (!entry) continue;
-    for (const rawUrl of extractDestinationLinks(entry.text, platform)) {
+    for (const rawUrl of extractDestinationLinks(entry.text)) {
       const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
       if (!canonical || directSeen.has(canonical)) continue;
       directSeen.add(canonical);
