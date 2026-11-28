@@ -358,19 +358,33 @@ function extractBingResults(html) {
 }
 
 async function fetchFallbackSearchPage(provider, query) {
-  const url = new URL(provider === "google" ? "https://www.google.com/search" : "https://www.bing.com/search");
-  url.searchParams.set("q", query);
-  if (provider === "google") {
-    url.searchParams.set("num", "50");
-    url.searchParams.set("hl", "en");
-    url.searchParams.set("filter", "0");
-  } else {
-    url.searchParams.set("count", "50");
-    url.searchParams.set("setlang", "en-US");
-  }
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 6500);
+  const timeout = setTimeout(() => controller.abort(), 7000);
   try {
+    if (provider === "jina") {
+      const url = new URL("https://r.jina.ai/http://www.google.com/search");
+      url.searchParams.set("q", query);
+      url.searchParams.set("num", "50");
+      url.searchParams.set("hl", "en");
+      const response = await fetch(url.toString(), {
+        headers: { "accept": "text/plain", "x-no-cache": "true", "user-agent": "smpost-search-api/1.0" },
+        signal: controller.signal,
+        cf: { cacheTtl: 0, cacheEverything: false }
+      });
+      if (!response.ok) throw new Error("Jina Reader returned HTTP " + response.status);
+      return extractJinaResults(await response.text());
+    }
+
+    const url = new URL(provider === "google" ? "https://www.google.com/search" : "https://www.bing.com/search");
+    url.searchParams.set("q", query);
+    if (provider === "google") {
+      url.searchParams.set("num", "50");
+      url.searchParams.set("hl", "en");
+      url.searchParams.set("filter", "0");
+    } else {
+      url.searchParams.set("count", "50");
+      url.searchParams.set("setlang", "en-US");
+    }
     const response = await fetch(url.toString(), {
       headers: {
         "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
