@@ -124,7 +124,7 @@ test("extracts real platform links from indexed directory page context", async (
     const b = await r.json();
     assert.equal(r.status, 200);
     assert.ok(searchQueries.length >= 2);
-    assert.equal(b.returned, 1);
+    assert.equal(b.returned, 2);
     assert.equal(b.results[0].url, "https://www.facebook.com/groups/education-hub/");
   } finally { globalThis.fetch = originalFetch; }
 });
