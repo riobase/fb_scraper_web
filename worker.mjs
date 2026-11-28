@@ -489,6 +489,56 @@ async function fetchRedditDestinationResults(query, platform, targetType, limit)
   return [];
 }
 
+async function fetchFacebookPublicGroups(query, limit) {
+  const url = new URL("https://www.facebook.com/search/groups/");
+  url.searchParams.set("q", query);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6500);
+  try {
+    const response = await fetch(url.toString(), {
+      headers: {
+        "accept": "text/html,application/xhtml+xml",
+        "accept-language": "en-US,en;q=0.9",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+      },
+      signal: controller.signal,
+      redirect: "follow",
+      cf: { cacheTtl: 0, cacheEverything: false }
+    });
+    if (!response.ok) return [];
+    const html = await response.text();
+    const results = [];
+    const seen = new Set();
+    for (const match of html.matchAll(/<a\b([^>]*)>([\s\S]{0,1800}?)<\/a\s*>/gi)) {
+      const hrefMatch = (match[1] || "").match(/\bhref\s*=\s*(["'])(.*?)\1/i);
+      if (!hrefMatch) continue;
+      const canonical = allowedDestinationUrl(unwrapSearchUrl(decodeEntities(hrefMatch[2])), "facebook", "group");
+      if (!canonical || seen.has(canonical)) continue;
+      const title = stripMarkup(match[2]).slice(0, 240);
+      const snippet = stripMarkup(html.slice(Math.max(0, match.index - 250), match.index + match[0].length + 250)).slice(0, 600);
+      if (!topicMatches(query, title, snippet)) continue;
+      seen.add(canonical);
+      results.push({ title: title || "Facebook public group", url: canonical, snippet });
+      if (results.length >= limit) return results;
+    }
+    for (const rawUrl of extractDestinationLinks(html)) {
+      const canonical = allowedDestinationUrl(rawUrl, "facebook", "group");
+      if (!canonical || seen.has(canonical)) continue;
+      const index = html.indexOf(rawUrl);
+      const snippet = stripMarkup(html.slice(Math.max(0, index - 250), index + rawUrl.length + 250)).slice(0, 600);
+      if (!topicMatches(query, "", snippet)) continue;
+      seen.add(canonical);
+      results.push({ title: "Facebook public group", url: canonical, snippet });
+      if (results.length >= limit) break;
+    }
+    return results;
+  } catch (_) {
+    return [];
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function searchPublicWeb(query, limit, platform, targetType, topicQuery) {
   const relevanceQuery = topicQuery || query;
   const sourcePages = [];
@@ -607,6 +657,15 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery) {
         if (directResults.length >= limit) break;
       }
     } catch (_) {}
+  }
+  if (directResults.length < limit && platform === "facebook" && limit <= 100) {
+    const facebookResults = await fetchFacebookPublicGroups(relevanceQuery, limit - directResults.length);
+    for (const item of facebookResults) {
+      if (directSeen.has(item.url)) continue;
+      directSeen.add(item.url);
+      directResults.push(item);
+      if (directResults.length >= limit) break;
+    }
   }
   return directResults.slice(0, limit);
 }
