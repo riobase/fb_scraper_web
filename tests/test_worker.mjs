@@ -82,7 +82,7 @@ test("live provider probe reports Bing RSS results and locale", async () => {
     const b = await r.json();
     assert.equal(r.status,200);
     assert.equal(b.provider_probe.ok,true);
-    assert.equal(b.provider_probe.result_count,1);
+    assert.equal(b.provider_probe.raw_result_count,1);
     assert.equal(captured.searchParams.get("q"),"OpenAI");
     assert.equal(captured.searchParams.get("mkt"),"en-US");
     assert.equal(captured.searchParams.get("setlang"),"en-US");
