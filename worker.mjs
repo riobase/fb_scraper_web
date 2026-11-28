@@ -284,7 +284,8 @@ export default {
             "linkedin:page": "LinkedIn company pages"
           };
           const hint = probeHints[probePlatform + ":" + probeType] || "";
-          const rawProbeResults = await searchPublicWeb((probeQuery + " " + hint).trim(), 10, "other", "other");
+          const rawQuery = String(url.searchParams.get("raw_query") || (probeQuery + " " + hint).trim()).trim().slice(0, 180);
+          const rawProbeResults = await searchPublicWeb(rawQuery, 10, "other", "other");
           const acceptedProbeResults = rawProbeResults.map(function (item) {
             const acceptedUrl = allowedDestinationUrl(item.url, probePlatform, probeType);
             return {
@@ -297,6 +298,7 @@ export default {
           status.provider_probe = {
             ok: rawProbeResults.length > 0,
             query: probeQuery,
+            raw_query: rawQuery,
             platform: probePlatform,
             type: probeType,
             raw_result_count: rawProbeResults.length,

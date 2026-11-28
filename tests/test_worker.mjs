@@ -104,6 +104,29 @@ test("provider diagnostics report raw results and platform-filtered matches", as
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test("diagnostic probe uses the exact raw query supplied by the investigation", async () => {
+  let captured;
+  globalThis.fetch = async (url) => {
+    captured = new URL(url);
+    return new Response(rss([
+      {title:"Education group",url:"https://www.facebook.com/groups/education-hub",snippet:"Public group."}
+    ]), {status:200});
+  };
+  try {
+    const rawQuery = "site:facebook.com/groups education";
+    const r = await worker.fetch(new Request(
+      "https://worker.example/api/status?" + new URLSearchParams({
+        probe:"1", q:"education", platform:"facebook", type:"group", raw_query:rawQuery
+      }), origin));
+    const b = await r.json();
+    assert.equal(r.status,200);
+    assert.equal(captured.searchParams.get("q"),rawQuery);
+    assert.equal(b.provider_probe.raw_query,rawQuery);
+    assert.equal(b.provider_probe.raw_result_count,1);
+    assert.equal(b.provider_probe.accepted_result_count,1);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("Bing wrapped destination URLs are unwrapped before platform filtering", async () => {
   const target = "https://www.facebook.com/groups/education-community";
   const encoded = "a1" + Buffer.from(target).toString("base64url");
