@@ -226,28 +226,139 @@ async function fetchPuriliPage(query, page) {
   }
 }
 
+async function fetchPuriliPage(query, page) {
+  const url = new URL("https://puri.li/api/search");
+  url.searchParams.set("q", query);
+  url.searchParams.set("page", String(page));
+  // Preserve operators such as site: and inurl:; do not let correction rewrite them.
+  url.searchParams.set("exact", "1");
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(url.toString(), {
+      headers: { "accept": "application/json", "user-agent": "smpost-search-api/1.0" },
+      signal: controller.signal,
+      cf: { cacheTtl: 0, cacheEverything: false }
+    });
+    if (!response.ok) throw new Error("Purili search returned HTTP " + response.status);
+    const payload = await response.json();
+    if (!payload || !Array.isArray(payload.results)) throw new Error("Purili response did not contain a results array");
+    return payload;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function fetchPuriliContext(sourceUrl) {
+  const url = new URL("https://puri.li/api/context");
+  url.searchParams.set("url", sourceUrl);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch(url.toString(), {
+      headers: { "accept": "application/json", "user-agent": "smpost-search-api/1.0" },
+      signal: controller.signal,
+      cf: { cacheTtl: 0, cacheEverything: false }
+    });
+    if (!response.ok) return null;
+    const payload = await response.json();
+    if (!payload || typeof payload !== "object") return null;
+    return payload;
+  } catch (_) {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function extractDestinationLinks(value, platform) {
+  const text = decodeEntities(String(value || ""));
+  const hostPatterns = {
+    facebook: "(?:www\\\\.)?facebook\\\\.com",
+    instagram: "(?:www\\\\.)?instagram\\\\.com",
+    tiktok: "(?:www\\\\.)?tiktok\\\\.com",
+    telegram: "(?:www\\\\.)?t\\\\.me",
+    x: "(?:www\\\\.)?(?:x\\\\.com|twitter\\\\.com)",
+    linkedin: "(?:www\\\\.)?linkedin\\\\.com",
+    youtube: "(?:(?:www\\\\.)?youtube\\\\.com|youtu\\\\.be)",
+    pinterest: "(?:www\\\\.)?pinterest\\\\.com"
+  };
+  const host = hostPatterns[platform];
+  if (!host) return [];
+  const pattern = new RegExp("https?:\\\\/\\\\/" + host + "\\\\/[A-Za-z0-9_@.+%~:/?&=#-]*", "gi");
+  const matches = text.match(pattern) || [];
+  return matches.map(function (item) {
+    return item.replace(/[.,;:!?]+$/g, "").replace(/[)\\]}]+$/g, "");
+  });
+}
+
 async function searchPublicWeb(query, limit, platform, targetType) {
-  const results = [];
-  const seen = new Set();
+  const sourcePages = [];
+  const sourceSeen = new Set();
+  const directResults = [];
+  const directSeen = new Set();
   const maxPages = Math.min(30, Math.max(1, Math.ceil(limit / 10) + 2));
 
-  for (let page = 1; page <= maxPages && results.length < limit; page++) {
+  for (let page = 1; page <= maxPages && sourcePages.length < limit; page++) {
     const payload = await fetchPuriliPage(query, page);
     for (const item of payload.results) {
-      const rawUrl = String(item && item.url || "").trim();
-      const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
-      if (!canonical || seen.has(canonical)) continue;
-      seen.add(canonical);
-      results.push({
-        title: String(item.title || canonical).slice(0, 240),
-        url: canonical,
-        snippet: String(item.description || item.snippet || "").slice(0, 600)
-      });
-      if (results.length >= limit) break;
+      const sourceUrl = String(item && item.url || "").trim();
+      if (!sourceUrl || sourceSeen.has(sourceUrl)) continue;
+      sourceSeen.add(sourceUrl);
+      const directUrl = allowedDestinationUrl(sourceUrl, platform, targetType);
+      if (directUrl && !directSeen.has(directUrl)) {
+        directSeen.add(directUrl);
+        directResults.push({
+          title: String(item.title || directUrl).slice(0, 240),
+          url: directUrl,
+          snippet: String(item.description || "").slice(0, 600)
+        });
+      } else if (!directUrl) {
+        sourcePages.push({
+          url: sourceUrl,
+          title: String(item.title || sourceUrl).slice(0, 240),
+          description: String(item.description || "").slice(0, 600)
+        });
+      }
+      if (directResults.length >= limit || sourcePages.length >= limit) break;
     }
     if (payload.hasNext !== true || payload.results.length === 0) break;
   }
-  return results;
+
+  if (directResults.length >= limit || platform === "other") {
+    return directResults.slice(0, limit);
+  }
+
+  // Social profiles and groups are often linked from indexed directories and
+  // creator roundups rather than indexed as standalone pages. Read those
+  // already-indexed pages and extract only canonical links on the requested platform.
+  const contextLimit = Math.min(30, Math.max(12, Math.ceil(limit / 10)));
+  const contexts = await Promise.all(sourcePages.slice(0, contextLimit).map(async function (source) {
+    const context = await fetchPuriliContext(source.url);
+    if (!context) return null;
+    const parts = [
+      context.content || "",
+      context.summary || "",
+      ...(Array.isArray(context.passages) ? context.passages : [])
+    ];
+    return { source, text: parts.join("\n") };
+  }));
+
+  for (const entry of contexts) {
+    if (!entry) continue;
+    for (const rawUrl of extractDestinationLinks(entry.text, platform)) {
+      const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
+      if (!canonical || directSeen.has(canonical)) continue;
+      directSeen.add(canonical);
+      directResults.push({
+        title: entry.source.title + " — " + new URL(canonical).pathname.replace(/\/+$/, ""),
+        url: canonical,
+        snippet: entry.source.description || ("Found on indexed page: " + entry.source.title)
+      });
+      if (directResults.length >= limit) return directResults.slice(0, limit);
+    }
+  }
+  return directResults.slice(0, limit);
 }
 
 export default {
