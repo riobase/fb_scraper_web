@@ -272,13 +272,39 @@ export default {
       // Optional live probe used by deployment validation; normal status checks stay cheap.
       if (url.searchParams.get("probe") === "1") {
         try {
-          const probeResults = await searchPublicWeb("OpenAI", 10, "other", "other");
+          const probeQuery = String(url.searchParams.get("q") || "OpenAI").trim().slice(0, 100);
+          const probePlatform = String(url.searchParams.get("platform") || "other").toLowerCase();
+          const probeType = String(url.searchParams.get("type") || "other").toLowerCase();
+          const probeHints = {
+            "facebook:group": "Facebook public groups",
+            "instagram:profile": "Instagram accounts",
+            "tiktok:profile": "TikTok creators",
+            "telegram:group": "Telegram groups",
+            "x:profile": "X Twitter profiles",
+            "linkedin:page": "LinkedIn company pages"
+          };
+          const hint = probeHints[probePlatform + ":" + probeType] || "";
+          const rawProbeResults = await searchPublicWeb((probeQuery + " " + hint).trim(), 10, "other", "other");
+          const acceptedProbeResults = rawProbeResults.map(function (item) {
+            const acceptedUrl = allowedDestinationUrl(item.url, probePlatform, probeType);
+            return {
+              title: item.title,
+              url: item.url,
+              domain: new URL(item.url).hostname,
+              accepted_url: acceptedUrl || null
+            };
+          }).filter(function (item) { return !!item.accepted_url; });
           status.provider_probe = {
-            ok: probeResults.length > 0,
-            result_count: probeResults.length,
-            sample_domains: probeResults.slice(0, 3).map(function (item) {
-              return new URL(item.url).hostname;
-            })
+            ok: rawProbeResults.length > 0,
+            query: probeQuery,
+            platform: probePlatform,
+            type: probeType,
+            raw_result_count: rawProbeResults.length,
+            accepted_result_count: acceptedProbeResults.length,
+            raw_samples: rawProbeResults.slice(0, 8).map(function (item) {
+              return { title: item.title, url: item.url, domain: new URL(item.url).hostname };
+            }),
+            accepted_samples: acceptedProbeResults.slice(0, 8)
           };
         } catch (error) {
           status.provider_probe = {

@@ -89,6 +89,21 @@ test("live provider probe reports Bing RSS results and locale", async () => {
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test("provider diagnostics report raw results and platform-filtered matches", async () => {
+  globalThis.fetch = async () => new Response(rss([
+    {title:"Education group",url:"https://www.facebook.com/groups/education-hub",snippet:"Public group."},
+    {title:"Education article",url:"https://example.com/education",snippet:"General article."}
+  ]), {status:200});
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/status?probe=1&q=education&platform=facebook&type=group", origin));
+    const b = await r.json();
+    assert.equal(r.status,200);
+    assert.equal(b.provider_probe.raw_result_count,2);
+    assert.equal(b.provider_probe.accepted_result_count,1);
+    assert.equal(b.provider_probe.accepted_samples[0].accepted_url,"https://www.facebook.com/groups/education-hub/");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("Bing wrapped destination URLs are unwrapped before platform filtering", async () => {
   const target = "https://www.facebook.com/groups/education-community";
   const encoded = "a1" + Buffer.from(target).toString("base64url");
