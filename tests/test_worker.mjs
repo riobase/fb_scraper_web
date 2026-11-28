@@ -109,6 +109,9 @@ test("extracts real platform links from indexed directory page context", async (
         content: "Join the public education group at https://www.facebook.com/groups/education-hub and follow https://www.instagram.com/educationdaily/."
       }), { status: 200, headers: { "content-type": "application/json" } });
     }
+    if (parsed.hostname === "directory.example") {
+      return new Response("<html><body>No direct links in this HTML.</body></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
     const query = parsed.searchParams.get("q");
     searchQueries.push(query);
     if (query.startsWith("site:")) return json([]);
@@ -121,6 +124,34 @@ test("extracts real platform links from indexed directory page context", async (
     assert.equal(searchQueries.length, 2);
     assert.equal(b.returned, 1);
     assert.equal(b.results[0].url, "https://www.facebook.com/groups/education-hub/");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+
+test("extracts platform destinations from live directory HTML links", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/api/context") {
+      return new Response(JSON.stringify({ content: "" }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (parsed.hostname === "directory.example") {
+      return new Response('<html><a href="https://www.tiktok.com/@mathteacher">Math Teacher</a></html>', {
+        status: 200, headers: { "content-type": "text/html" }
+      });
+    }
+    if (parsed.pathname === "/api/search") {
+      const query = parsed.searchParams.get("q");
+      if (query.startsWith("site:")) return json([]);
+      return json([{ title: "Education TikTok creators", url: "https://directory.example/education" }]);
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=tiktok&type=profile&limit=10", origin));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://www.tiktok.com/@mathteacher");
   } finally { globalThis.fetch = originalFetch; }
 });
 
