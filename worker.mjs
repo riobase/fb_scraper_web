@@ -195,6 +195,8 @@ async function fetchPuriliPage(query, page) {
   const url = new URL("https://puri.li/api/search");
   url.searchParams.set("q", query);
   url.searchParams.set("page", String(page));
+  // Preserve search operators such as site: instead of allowing query correction to rewrite them.
+  url.searchParams.set("exact", "1");
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12000);
   try {
