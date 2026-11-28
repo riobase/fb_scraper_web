@@ -57,64 +57,46 @@ jobs:
         shell: bash
         run: |
           node --input-type=module <<'NODE'
-          const endpoint = "https://smpost-search-api.mycamp.workers.dev/api/status";
+          const endpoint = "https://smpost-search-api.mycamp.workers.dev/api/discover";
           const targets = [
-            { platform: "facebook", type: "group", hint: "Facebook public groups", scope: "site:facebook.com/groups" },
-            { platform: "instagram", type: "profile", hint: "Instagram accounts", scope: "site:instagram.com" },
-            { platform: "tiktok", type: "profile", hint: "TikTok creators", scope: "site:tiktok.com" },
-            { platform: "telegram", type: "group", hint: "Telegram groups", scope: "site:t.me" }
+            { platform: "facebook", type: "group" },
+            { platform: "instagram", type: "profile" },
+            { platform: "tiktok", type: "profile" },
+            { platform: "telegram", type: "group" }
           ];
-          const lines = ["## Live Purili search diagnostics: education", "", "| Destination | Query strategy | Raw index results | Valid destination URLs |", "|---|---|---:|---:|"];
-          let providerError = false;
+          const lines = ["## Live social destination search: education", "", "| Destination | HTTP | Real destinations returned |", "|---|---:|---:|"];
           for (const target of targets) {
-            for (const strategy of [
-              { name: "site-scoped", query: target.scope + " education" },
-              { name: "natural-language", query: "education " + target.hint }
-            ]) {
-              const params = new URLSearchParams({
-                probe: "1", q: "education", platform: target.platform, type: target.type,
-                raw_query: strategy.query
+            const params = new URLSearchParams({
+              q: "education", platform: target.platform, type: target.type, limit: "20"
+            });
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 45000);
+            try {
+              const response = await fetch(endpoint + "?" + params, {
+                headers: { Accept: "application/json" }, cache: "no-store", signal: controller.signal
               });
-              const controller = new AbortController();
-              const timeout = setTimeout(() => controller.abort(), 20000);
-              try {
-                const response = await fetch(endpoint + "?" + params, {
-                  headers: { Accept: "application/json" }, cache: "no-store", signal: controller.signal
-                });
-                const payload = await response.json();
-                const probe = payload.provider_probe || {};
-                console.log(JSON.stringify({
-                  destination: target.platform + ":" + target.type,
-                  strategy: strategy.name,
-                  status: response.status,
-                  raw_query: strategy.query,
-                  provider_error: probe.error || null,
-                  raw_result_count: probe.raw_result_count ?? null,
-                  accepted_result_count: probe.accepted_result_count ?? null,
-                  raw_samples: probe.raw_samples || [],
-                  accepted_samples: probe.accepted_samples || []
-                }));
-                if (!response.ok || probe.error) {
-                  providerError = true;
-                  lines.push("| " + target.platform + " " + target.type + " | " + strategy.name + " | provider error | provider error |");
-                } else {
-                  lines.push("| " + target.platform + " " + target.type + " | " + strategy.name + " | " +
-                    (probe.raw_result_count ?? 0) + " | " + (probe.accepted_result_count ?? 0) + " |");
-                }
-              } catch (error) {
-                providerError = true;
-                console.log(JSON.stringify({ destination: target.platform + ":" + target.type, strategy: strategy.name, error: String(error) }));
-                lines.push("| " + target.platform + " " + target.type + " | " + strategy.name + " | request failed | request failed |");
-              } finally {
-                clearTimeout(timeout);
-              }
+              const payload = await response.json();
+              const results = Array.isArray(payload.results) ? payload.results : [];
+              console.log(JSON.stringify({
+                destination: target.platform + ":" + target.type,
+                status: response.status,
+                returned: payload.returned ?? results.length,
+                error: payload.detail || payload.error || null,
+                results: results.slice(0, 20).map(item => ({
+                  title: item.title, url: item.url, snippet: item.snippet
+                }))
+              }));
+              lines.push("| " + target.platform + " " + target.type + " | " + response.status + " | " +
+                (payload.returned ?? results.length) + " |");
+            } catch (error) {
+              console.log(JSON.stringify({ destination: target.platform + ":" + target.type, error: String(error) }));
+              lines.push("| " + target.platform + " " + target.type + " | failed | failed |");
+            } finally {
+              clearTimeout(timeout);
             }
           }
           await import("node:fs/promises").then(({ appendFile }) =>
             appendFile(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n"));
-          // Diagnostics do not fail deployment: zero indexed matches is a search-quality issue,
-          // not a deploy failure. The raw samples above identify where matches are lost.
-          if (providerError) console.log("One or more live provider requests failed; see diagnostics above.");
           NODE
 
       - name: Show deployed backend URL
