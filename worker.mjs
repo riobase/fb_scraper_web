@@ -226,29 +226,6 @@ async function fetchPuriliPage(query, page) {
   }
 }
 
-async function fetchPuriliPage(query, page) {
-  const url = new URL("https://puri.li/api/search");
-  url.searchParams.set("q", query);
-  url.searchParams.set("page", String(page));
-  // Preserve operators such as site: and inurl:; do not let correction rewrite them.
-  url.searchParams.set("exact", "1");
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12000);
-  try {
-    const response = await fetch(url.toString(), {
-      headers: { "accept": "application/json", "user-agent": "smpost-search-api/1.0" },
-      signal: controller.signal,
-      cf: { cacheTtl: 0, cacheEverything: false }
-    });
-    if (!response.ok) throw new Error("Purili search returned HTTP " + response.status);
-    const payload = await response.json();
-    if (!payload || !Array.isArray(payload.results)) throw new Error("Purili response did not contain a results array");
-    return payload;
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
 async function fetchPuriliContext(sourceUrl) {
   const url = new URL("https://puri.li/api/context");
   url.searchParams.set("url", sourceUrl);
