@@ -54,7 +54,7 @@ test("search paginates through Purili when hasNext is true", async () => {
     const page = Number(parsed.searchParams.get("page"));
     pages.push(page);
     if (page === 1) return json([{ title: "Unrelated", url: "https://example.com/education" }], { hasNext: true });
-    return json([{ title: "TikTok educator", url: "https://www.tiktok.com/@educator", description: "Learning content." }], { hasNext: false });
+    return json([{ title: "Education TikTok educator", url: "https://www.tiktok.com/@educator", description: "Learning content." }], { hasNext: false });
   };
   try {
     const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=tiktok&type=profile&limit=10", origin));
@@ -73,7 +73,7 @@ test("location is included and retried without location when no results match", 
     queries.push(query);
     return query.includes("Beirut")
       ? json([])
-      : json([{ title: "Instagram educator", url: "https://www.instagram.com/educator/" }]);
+      : json([{ title: "Education Instagram educator", url: "https://www.instagram.com/educator/" }]);
   };
   try {
     const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&location=Beirut&platform=instagram&type=profile&limit=10", origin));

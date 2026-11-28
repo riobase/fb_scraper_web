@@ -115,8 +115,13 @@ function topicMatches(query, title, description) {
   if (!terms.length) return true;
   const titleText = String(title || "").toLowerCase();
   const descriptionText = String(description || "").toLowerCase();
-  const titleMatches = terms.filter(function (term) { return titleText.includes(term); }).length;
-  const descriptionMatches = terms.filter(function (term) { return descriptionText.includes(term); }).length;
+  const matchesTerm = function (text, term) {
+    if (text.includes(term)) return true;
+    // A short stem catches common topic variants such as education/educator.
+    return term.length >= 7 && text.includes(term.slice(0, 5));
+  };
+  const titleMatches = terms.filter(function (term) { return matchesTerm(titleText, term); }).length;
+  const descriptionMatches = terms.filter(function (term) { return matchesTerm(descriptionText, term); }).length;
   const required = terms.length === 1 ? 1 : Math.min(2, Math.ceil(terms.length / 2));
   return titleMatches >= required || (titleMatches > 0 && titleMatches + descriptionMatches >= required);
 }
