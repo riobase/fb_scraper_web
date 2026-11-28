@@ -119,7 +119,7 @@ function topicMatches(query, title, description) {
     if (text.includes(term)) return true;
     // Stems and closely related terms keep topic matching useful across wording.
     if (term.length >= 7 && text.includes(term.slice(0, 5))) return true;
-    if (term === "education") return /educat|teacher|school|classroom|learning|academic|student/i.test(text);
+    if (term === "education") return /educat|teacher|school|classroom|learning|academic|teach/i.test(text);
     return false;
   };
   const titleMatches = terms.filter(function (term) { return matchesTerm(titleText, term); }).length;
@@ -357,12 +357,22 @@ function extractBingResults(html) {
   return results;
 }
 
+function extractJinaResults(text) {
+  const results = [];
+  for (const match of String(text || "").matchAll(/\[([^\]]{1,240})\]\((https?:\/\/[^)\s]+)\)/g)) {
+    const title = stripMarkup(match[1]);
+    const url = unwrapSearchUrl(decodeEntities(match[2]));
+    if (title && url) results.push({ title, url, snippet: "" });
+  }
+  return results;
+}
+
 async function fetchFallbackSearchPage(provider, query) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 7000);
   try {
     if (provider === "jina") {
-      const url = new URL("https://r.jina.ai/http://www.google.com/search");
+      const url = new URL("https://r.jina.ai/https://www.google.com/search");
       url.searchParams.set("q", query);
       url.searchParams.set("num", "50");
       url.searchParams.set("hl", "en");
@@ -489,7 +499,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery) {
     }
   }
   if (directResults.length < limit && limit <= 100) {
-    for (const provider of ["google", "bing"]) {
+    for (const provider of ["google", "bing", "jina"]) {
       let pageResults = [];
       try {
         pageResults = await fetchFallbackSearchPage(provider, query);
