@@ -223,6 +223,36 @@ test("uses Jina Reader as a final public search fallback", async () => {
   } finally { globalThis.fetch = originalFetch; }
 });
 
+
+test("uses public Reddit posts to discover Facebook group links", async () => {
+  const hosts = [];
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    hosts.push(parsed.hostname);
+    if (parsed.hostname === "puri.li") return json([]);
+    if (parsed.hostname === "www.google.com" || parsed.hostname === "www.bing.com" || parsed.hostname === "r.jina.ai") {
+      return new Response("blocked", { status: 503 });
+    }
+    if (parsed.hostname === "www.reddit.com") {
+      return new Response(JSON.stringify({
+        data: { children: [{ data: {
+          title: "Education Facebook groups for teachers",
+          selftext: "Join the community: https://www.facebook.com/groups/education-hub"
+        } }] }
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    throw new Error("Unexpected provider " + parsed.hostname);
+  };
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.ok(hosts.includes("www.reddit.com"));
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://www.facebook.com/groups/education-hub/");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("rejects other website origins", async () => {
   const r = await worker.fetch(new Request("https://worker.example/api/status", { headers: { Origin: "https://evil.example" } }));
   assert.equal(r.status, 403);
