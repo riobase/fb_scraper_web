@@ -325,7 +325,9 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery) {
   const sourceSeen = new Set();
   const directResults = [];
   const directSeen = new Set();
-  const maxPages = Math.min(30, Math.max(1, Math.ceil(limit / 10) + 2));
+  const maxPages = limit > 100
+    ? Math.min(30, Math.max(1, Math.ceil(limit / 10) + 2))
+    : Math.min(6, Math.max(1, Math.ceil(limit / 10) + 2));
 
   for (let page = 1; page <= maxPages && sourcePages.length < limit; page++) {
     const payload = await fetchPuriliPage(query, page);
@@ -360,21 +362,13 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery) {
   // Social profiles and groups are often linked from indexed directories and
   // creator roundups rather than indexed as standalone pages. Read those
   // already-indexed pages and extract only canonical links on the requested platform.
-  const contextLimit = Math.min(30, Math.max(12, Math.ceil(limit / 10)));
-  const contexts = await Promise.all(sourcePages.slice(0, contextLimit).map(async function (source) {
-    const [html, context] = await Promise.all([
-      fetchPublicDirectoryHtml(source.url),
-      fetchPuriliContext(source.url)
-    ]);
-    const contextParts = context ? [
-      context.content || "",
-      context.summary || "",
-      ...(Array.isArray(context.passages) ? context.passages : [])
-    ] : [];
-    return { source, html, contextText: contextParts.join("\n") };
+  const contextLimit = Math.min(9, Math.max(4, Math.ceil(limit / 35)));
+  const sourceBatch = sourcePages.slice(0, contextLimit);
+  const htmlPages = await Promise.all(sourceBatch.map(async function (source) {
+    return { source, html: await fetchPublicDirectoryHtml(source.url) };
   }));
 
-  for (const entry of contexts) {
+  for (const entry of htmlPages) {
     const candidates = [];
     if (entry.html) {
       for (const match of entry.html.matchAll(/\bhref\s*=\s*(["'])(.*?)\1/gi)) {
@@ -384,7 +378,20 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery) {
       }
       candidates.push(...extractDestinationLinks(entry.html));
     }
-    if (entry.contextText) candidates.push(...extractDestinationLinks(entry.contextText));
+
+    // Some indexed directories expose links only in their extracted text.
+    // Call Context only when the live HTML did not contain any destination URL.
+    if (!candidates.length) {
+      const context = await fetchPuriliContext(entry.source.url);
+      if (context) {
+        const contextText = [
+          context.content || "",
+          context.summary || "",
+          ...(Array.isArray(context.passages) ? context.passages : [])
+        ].join("\n");
+        candidates.push(...extractDestinationLinks(contextText));
+      }
+    }
 
     for (const rawUrl of candidates) {
       const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
@@ -541,7 +548,7 @@ export default {
         const naturalQuery = (query + " " + hint + (location && !locationRelaxed ? " " + location : "")).trim();
         rawResults = await searchPublicWeb(naturalQuery, candidateLimit, platform, targetType, query);
         results = collect(rawResults);
-        if (results.length < requestedLimit) {
+        if (results.length < requestedLimit && requestedLimit <= 20) {
           const expandedHints = {
             "facebook:group": "Facebook groups to join public communities",
             "instagram:profile": "Instagram educators influencers accounts",
