@@ -191,115 +191,61 @@ function extractRssResults(xml) {
     .filter(function (item) { return item.title && item.url; });
 }
 
-function extractGoogleResults(html) {
-  const source = String(html || "");
-  if (/\/sorry\/|unusual traffic|captcha/i.test(source)) {
-    throw new Error("Google search challenged this request");
-  }
-  const results = [];
-  for (const match of source.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)) {
-    const attrs = match[1] || "";
-    const body = match[2] || "";
-    if (!/<h3\b/i.test(body)) continue;
-    const hrefMatch = attrs.match(/\bhref\s*=\s*(["'])(.*?)\1/i);
-    if (!hrefMatch) continue;
-    const titleMatch = body.match(/<h3\b[^>]*>([\s\S]*?)<\/h3>/i);
-    const title = stripMarkup(titleMatch ? titleMatch[1] : body);
-    const url = unwrapSearchUrl(decodeEntities(hrefMatch[2]));
-    if (!title || !url) continue;
-    results.push({ title, url, snippet: stripMarkup(body).slice(0, 600) });
-  }
-  return results;
-}
-
-function extractBingResults(html) {
-  const source = String(html || "");
-  if (/captcha|verify you are human|temporarily blocked/i.test(source)) {
-    throw new Error("Bing search challenged this request");
-  }
-  const results = [];
-  for (const block of source.matchAll(/<li\b[^>]*class=["'][^"']*\bb_algo\b[^"']*["'][^>]*>([\s\S]*?)<\/li\s*>/gi)) {
-    const item = block[1] || "";
-    const anchor = item.match(/<h2\b[^>]*>[\s\S]*?<a\b([^>]*)>([\s\S]*?)<\/a>/i);
-    if (!anchor) continue;
-    const hrefMatch = anchor[1].match(/\bhref\s*=\s*(["'])(.*?)\1/i);
-    if (!hrefMatch) continue;
-    const title = stripMarkup(anchor[2]);
-    const paragraph = item.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i);
-    const url = unwrapSearchUrl(decodeEntities(hrefMatch[2]));
-    if (!title || !url) continue;
-    results.push({ title, url, snippet: stripMarkup(paragraph ? paragraph[1] : "").slice(0, 600) });
-  }
-  return results;
-}
-
-async function fetchSearchPage(provider, query, offset) {
-  const url = provider === "google"
-    ? new URL("https://www.google.com/search")
-    : new URL("https://www.bing.com/search");
+async function fetchPuriliPage(query, page) {
+  const url = new URL("https://puri.li/api/search");
   url.searchParams.set("q", query);
-  if (provider === "google") {
-    url.searchParams.set("num", "100");
-    url.searchParams.set("start", String(offset));
-    url.searchParams.set("hl", "en");
-    url.searchParams.set("filter", "0");
-  } else {
-    url.searchParams.set("count", "50");
-    url.searchParams.set("first", String(offset + 1));
-    url.searchParams.set("setlang", "en-US");
+  url.searchParams.set("page", String(page));
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(url.toString(), {
+      headers: {
+        "accept": "application/json",
+        "user-agent": "smpost-search-api/1.0"
+      },
+      signal: controller.signal,
+      cf: { cacheTtl: 0, cacheEverything: false }
+    });
+    if (!response.ok) {
+      throw new Error("Purili search returned HTTP " + response.status);
+    }
+    let payload;
+    try {
+      payload = await response.json();
+    } catch (_) {
+      throw new Error("Purili returned invalid JSON");
+    }
+    if (!payload || !Array.isArray(payload.results)) {
+      throw new Error("Purili response did not contain a results array");
+    }
+    return payload;
+  } finally {
+    clearTimeout(timeout);
   }
-  const upstream = await fetch(url.toString(), {
-    headers: {
-      "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-      "accept-language": "en-US,en;q=0.9",
-      "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    },
-    cf: { cacheTtl: 0, cacheEverything: false }
-  });
-  if (!upstream.ok) throw new Error(provider + " search returned HTTP " + upstream.status);
-  const html = await upstream.text();
-  const parsed = provider === "google" ? extractGoogleResults(html) : extractBingResults(html);
-  if (!parsed.length && /consent\.google|enable javascript|unusual traffic|captcha|verify you are human/i.test(html)) {
-    throw new Error(provider + " returned a consent or anti-bot page");
-  }
-  return parsed;
 }
 
 async function searchPublicWeb(query, limit, platform, targetType) {
   const results = [];
   const seen = new Set();
-  const pageSize = 50;
-  const providers = ["google", "bing"];
-  const errors = [];
+  const maxPages = Math.min(30, Math.max(1, Math.ceil(limit / 10) + 2));
 
-  for (const provider of providers) {
-    const providerResults = [];
-    for (let offset = 0; offset < limit; offset += pageSize) {
-      let pageResults;
-      try {
-        pageResults = await fetchSearchPage(provider, query, offset);
-      } catch (error) {
-        errors.push(String(error && error.message ? error.message : provider + " search failed"));
-        break;
-      }
-      if (!pageResults.length) break;
-      for (const item of pageResults) {
-        const canonical = allowedDestinationUrl(item.url, platform, targetType);
-        if (!canonical || seen.has(canonical)) continue;
-        seen.add(canonical);
-        providerResults.push(Object.assign({}, item, { url: canonical }));
-        if (providerResults.length >= limit) break;
-      }
-      if (providerResults.length >= limit || pageResults.length < pageSize) break;
+  for (let page = 1; page <= maxPages && results.length < limit; page++) {
+    const payload = await fetchPuriliPage(query, page);
+    for (const item of payload.results) {
+      const rawUrl = String(item && item.url || "").trim();
+      const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
+      if (!canonical || seen.has(canonical)) continue;
+      seen.add(canonical);
+      results.push({
+        title: String(item.title || canonical).slice(0, 240),
+        url: canonical,
+        snippet: String(item.description || item.snippet || "").slice(0, 600)
+      });
+      if (results.length >= limit) break;
     }
-    results.push(...providerResults);
-    if (results.length >= limit) break;
+    if (payload.hasNext !== true || payload.results.length === 0) break;
   }
-
-  if (!results.length && errors.length) {
-    throw new Error(errors.join("; ").slice(0, 240));
-  }
-  return results.slice(0, limit);
+  return results;
 }
 
 export default {
@@ -323,7 +269,7 @@ export default {
         ok: true,
         service: "smpost-search-api",
         search_configured: true,
-        search_provider: "Google and Bing public web search"
+        search_provider: "Purili public search API"
       };
       // Optional live probe used by deployment validation; normal status checks stay cheap.
       if (url.searchParams.get("probe") === "1") {
@@ -367,7 +313,7 @@ export default {
         } catch (error) {
           status.provider_probe = {
             ok: false,
-            error: String(error && error.message ? error.message : "Bing RSS probe failed").slice(0, 240)
+            error: String(error && error.message ? error.message : "Purili search probe failed").slice(0, 240)
           };
         }
       }
@@ -458,7 +404,7 @@ export default {
         location_relaxed: locationRelaxed,
         platform: platform,
         type: targetType,
-        source: "Google and Bing public web search"
+        source: "Purili public search API"
       }, 200, origin);
     } catch (error) {
       return responseJson({

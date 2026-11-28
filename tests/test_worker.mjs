@@ -4,77 +4,103 @@ import worker from "../worker.mjs";
 
 const originalFetch = globalThis.fetch;
 const origin = { headers: { Origin: "https://riobase.github.io" } };
-const google = (items) => '<html><body>' + items.map(x =>
-  '<a href="' + x.url + '"><h3>' + x.title + '</h3></a>'
-).join("") + '</body></html>';
-const bing = (items) => '<html><body>' + items.map(x =>
-  '<li class="b_algo"><h2><a href="' + x.url + '">' + x.title + '</a></h2><p>' + (x.snippet || '') + '</p></li>'
-).join("") + '</body></html>';
+const json = (results, extra = {}) => new Response(JSON.stringify({
+  results, hasNext: false, total: results.length, ...extra
+}), { status: 200, headers: { "content-type": "application/json" } });
 
-test("status identifies HTML search providers and CORS", async () => {
+test("status reports Purili as the public search provider and preserves CORS", async () => {
   const r = await worker.fetch(new Request("https://worker.example/api/status", origin));
   const b = await r.json();
   assert.equal(r.status, 200);
   assert.equal(r.headers.get("access-control-allow-origin"), "https://riobase.github.io");
   assert.equal(b.search_configured, true);
-  assert.equal(b.search_provider, "Google and Bing public web search");
+  assert.equal(b.search_provider, "Purili public search API");
 });
 
-test("Google results return canonical Facebook group destinations", async () => {
-  globalThis.fetch = async () => new Response(google([
-    { title: "Education Hub", url: "https://www.facebook.com/groups/education-hub" },
-    { title: "Education page", url: "https://www.facebook.com/education-page" },
-    { title: "Unrelated", url: "https://example.com/education" }
-  ]), { status: 200 });
+test("Facebook group search uses Purili and filters unrelated URLs", async () => {
+  let captured;
+  globalThis.fetch = async (url) => {
+    captured = new URL(url);
+    return json([
+      { title: "Education Hub", url: "https://www.facebook.com/groups/education-hub", description: "Public education group." },
+      { title: "Education page", url: "https://www.facebook.com/education-page" },
+      { title: "Unrelated", url: "https://example.com/education" }
+    ]);
+  };
   try {
     const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
     const b = await r.json();
     assert.equal(r.status, 200);
+    assert.equal(captured.hostname, "puri.li");
+    assert.equal(captured.pathname, "/api/search");
+    assert.match(captured.searchParams.get("q"), /site:facebook.com\/groups education/);
+    assert.equal(captured.searchParams.get("page"), "1");
     assert.equal(b.returned, 1);
     assert.equal(b.results[0].title, "Education Hub");
     assert.equal(b.results[0].url, "https://www.facebook.com/groups/education-hub/");
+    assert.equal(b.results[0].snippet, "Public education group.");
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test("Bing HTML is used when Google is challenged", async () => {
-  let calls = 0;
+test("search paginates through Purili when hasNext is true", async () => {
+  const pages = [];
   globalThis.fetch = async (url) => {
-    calls++;
-    if (new URL(url).hostname === "www.google.com") return new Response("unusual traffic captcha", { status: 200 });
-    return new Response(bing([{ title: "Creator", url: "https://www.tiktok.com/@creator", snippet: "Learning videos." }]), { status: 200 });
+    const page = Number(new URL(url).searchParams.get("page"));
+    pages.push(page);
+    if (page === 1) return json([{ title: "Unrelated", url: "https://example.com/education" }], { hasNext: true });
+    return json([{ title: "TikTok educator", url: "https://www.tiktok.com/@educator", description: "Learning content." }], { hasNext: false });
   };
   try {
     const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=tiktok&type=profile&limit=10", origin));
     const b = await r.json();
     assert.equal(r.status, 200);
-    assert.equal(calls, 2);
+    assert.deepEqual(pages, [1, 2]);
     assert.equal(b.returned, 1);
-    assert.equal(b.results[0].url, "https://www.tiktok.com/@creator");
+    assert.equal(b.results[0].url, "https://www.tiktok.com/@educator");
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test("search sends the topic and optional location to the provider", async () => {
-  let captured;
+test("location is included and retried without location when no results match", async () => {
+  const queries = [];
   globalThis.fetch = async (url) => {
-    captured = new URL(url);
-    return new Response(google([{ title: "Creator", url: "https://www.instagram.com/learn/" }]), { status: 200 });
+    const query = new URL(url).searchParams.get("q");
+    queries.push(query);
+    return query.includes("Beirut")
+      ? json([])
+      : json([{ title: "Instagram educator", url: "https://www.instagram.com/educator/" }]);
   };
   try {
-    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&location=Beirut%2C%20Lebanon&platform=instagram&type=profile&limit=10", origin));
+    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&location=Beirut&platform=instagram&type=profile&limit=10", origin));
     const b = await r.json();
     assert.equal(r.status, 200);
-    assert.match(captured.searchParams.get("q"), /education.*Beirut, Lebanon/);
+    assert.match(queries[0], /Beirut/);
+    assert.equal(b.location_relaxed, true);
     assert.equal(b.returned, 1);
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test("provider errors are surfaced instead of false zero results", async () => {
+test("live probe exposes raw Purili results and accepted platform URLs", async () => {
+  globalThis.fetch = async () => json([
+    { title: "Education group", url: "https://www.facebook.com/groups/education-hub" },
+    { title: "Education article", url: "https://example.com/education" }
+  ]);
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/status?probe=1&q=education&platform=facebook&type=group", origin));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.provider_probe.raw_result_count, 2);
+    assert.equal(b.provider_probe.accepted_result_count, 1);
+    assert.equal(b.provider_probe.accepted_samples[0].accepted_url, "https://www.facebook.com/groups/education-hub/");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("provider HTTP errors are surfaced instead of reported as empty matches", async () => {
   globalThis.fetch = async () => new Response("blocked", { status: 503 });
   try {
     const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
     const b = await r.json();
     assert.equal(r.status, 502);
-    assert.match(b.detail, /HTTP 503/);
+    assert.match(b.detail, /Purili search returned HTTP 503/);
   } finally { globalThis.fetch = originalFetch; }
 });
 

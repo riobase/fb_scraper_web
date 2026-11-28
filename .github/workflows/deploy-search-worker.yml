@@ -64,7 +64,7 @@ jobs:
             { platform: "tiktok", type: "profile", hint: "TikTok creators", scope: "site:tiktok.com" },
             { platform: "telegram", type: "group", hint: "Telegram groups", scope: "site:t.me" }
           ];
-          const lines = ["## Live search diagnostics: education", "", "| Destination | Query strategy | Raw index results | Valid destination URLs |", "|---|---|---:|---:|"];
+          const lines = ["## Live Purili search diagnostics: education", "", "| Destination | Query strategy | Raw index results | Valid destination URLs |", "|---|---|---:|---:|"];
           let providerError = false;
           for (const target of targets) {
             for (const strategy of [
@@ -92,6 +92,7 @@ jobs:
                   raw_result_count: probe.raw_result_count ?? null,
                   accepted_result_count: probe.accepted_result_count ?? null,
                   raw_samples: probe.raw_samples || [],
+      provider: payload.search_provider || null,
                   accepted_samples: probe.accepted_samples || []
                 }));
                 if (!response.ok || probe.error) {
