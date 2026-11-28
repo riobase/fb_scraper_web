@@ -72,6 +72,10 @@ function unwrapSearchUrl(value) {
       const target = parsed.searchParams.get("uddg");
       if (target) parsed = new URL(target);
     }
+    if (host === "google.com" || host.endsWith(".google.com")) {
+      const target = parsed.searchParams.get("q") || parsed.searchParams.get("url");
+      if (target && /^https?:\/\//i.test(target)) parsed = new URL(target);
+    }
     // Bing may wrap web-result links in /ck/a with a base64url "u=a1..." value.
     const bingHost = parsed.hostname.toLowerCase();
     if (bingHost === "bing.com" || bingHost.endsWith(".bing.com")) {
