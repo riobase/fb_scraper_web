@@ -92,7 +92,6 @@ jobs:
                   raw_result_count: probe.raw_result_count ?? null,
                   accepted_result_count: probe.accepted_result_count ?? null,
                   raw_samples: probe.raw_samples || [],
-      provider: payload.search_provider || null,
                   accepted_samples: probe.accepted_samples || []
                 }));
                 if (!response.ok || probe.error) {
