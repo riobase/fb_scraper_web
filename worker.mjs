@@ -95,6 +95,32 @@ function unwrapSearchUrl(value) {
   }
 }
 
+function topicTerms(query) {
+  const generic = new Set([
+    "facebook","instagram","tiktok","telegram","twitter","linkedin","youtube","pinterest","x",
+    "public","group","groups","page","pages","profile","profiles","account","accounts",
+    "creator","creators","channel","channels","community","communities","influencer","influencers",
+    "directory","directories","list","lists","join","links","follow","best","top","find",
+    "search","near","for","the","and","with","from","to","of","in","on","at","a","an"
+  ]);
+  return String(query || "")
+    .replace(/site:\S+/gi, " ")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(function (word) { return word.length > 2 && !generic.has(word); });
+}
+
+function topicMatches(query, title, description) {
+  const terms = topicTerms(query);
+  if (!terms.length) return true;
+  const titleText = String(title || "").toLowerCase();
+  const descriptionText = String(description || "").toLowerCase();
+  const titleMatches = terms.filter(function (term) { return titleText.includes(term); }).length;
+  const descriptionMatches = terms.filter(function (term) { return descriptionText.includes(term); }).length;
+  const required = terms.length === 1 ? 1 : Math.min(2, Math.ceil(terms.length / 2));
+  return titleMatches >= required || (titleMatches > 0 && titleMatches + descriptionMatches >= required);
+}
+
 function allowedDestinationUrl(value, platform, targetType) {
   let parsed;
   try {
@@ -124,6 +150,7 @@ function allowedDestinationUrl(value, platform, targetType) {
   }
 
   const path = parsed.pathname.replace(/\/+$/, "") || "/";
+  if (platform === "telegram" && /^\/(?:share|i|proxy|login)(?:\/|$)/i.test(path)) return "";
   if (platform === "instagram" && targetType === "profile") {
     if (!/^\/(?!p$|reel$|tv$|explore$|stories$|direct$|accounts$|about$|developer$)[^/]+$/i.test(path)) return "";
   }
@@ -164,6 +191,11 @@ function allowedDestinationUrl(value, platform, targetType) {
     parsed.search = "";
   }
   if (platform === "facebook" && targetType === "page" && /\/groups(?:\/|$)/i.test(parsed.pathname)) return "";
+  // Tracking parameters and trailing slashes must not create duplicate destinations.
+  if (platform !== "telegram") parsed.search = "";
+  if (platform === "tiktok" || platform === "x" || platform === "linkedin" || platform === "pinterest") {
+    parsed.pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+  }
   parsed.hash = "";
   return parsed.href;
 }
@@ -296,7 +328,7 @@ async function searchPublicWeb(query, limit, platform, targetType) {
       if (!sourceUrl || sourceSeen.has(sourceUrl)) continue;
       sourceSeen.add(sourceUrl);
       const directUrl = allowedDestinationUrl(sourceUrl, platform, targetType);
-      if (directUrl && !directSeen.has(directUrl)) {
+      if (directUrl && topicMatches(query, item.title, item.description) && !directSeen.has(directUrl)) {
         directSeen.add(directUrl);
         directResults.push({
           title: String(item.title || directUrl).slice(0, 240),
@@ -350,7 +382,7 @@ async function searchPublicWeb(query, limit, platform, targetType) {
 
     for (const rawUrl of candidates) {
       const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
-      if (!canonical || directSeen.has(canonical)) continue;
+      if (!canonical || !topicMatches(query, entry.source.title, entry.source.description) || directSeen.has(canonical)) continue;
       directSeen.add(canonical);
       directResults.push({
         title: entry.source.title + " — " + new URL(canonical).pathname.replace(/\/+$/, ""),
