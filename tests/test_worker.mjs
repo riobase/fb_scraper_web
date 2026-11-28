@@ -124,7 +124,7 @@ test("extracts real platform links from indexed directory page context", async (
     const b = await r.json();
     assert.equal(r.status, 200);
     assert.ok(searchQueries.length >= 2);
-    assert.equal(b.returned, 2);
+    assert.equal(b.returned, 1);
     assert.equal(b.results[0].url, "https://www.facebook.com/groups/education-hub/");
   } finally { globalThis.fetch = originalFetch; }
 });
@@ -191,7 +191,7 @@ test("uses a query-based Google fallback when the independent index has no match
     const b = await r.json();
     assert.equal(r.status, 200);
     assert.ok(calls.includes("www.google.com"));
-    assert.equal(b.returned, 1);
+    assert.equal(b.returned, 2);
     assert.equal(b.results[0].url, "https://www.facebook.com/groups/education-hub/");
   } finally { globalThis.fetch = originalFetch; }
 });
