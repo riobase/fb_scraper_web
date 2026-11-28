@@ -175,7 +175,7 @@ test("uses a query-based Google fallback when the independent index has no match
     calls.push(parsed.hostname);
     if (parsed.hostname === "puri.li") return json([]);
     if (parsed.hostname === "www.google.com") {
-      return new Response('<html><a href="https://www.facebook.com/groups/education-hub"><h3>Education Hub</h3></a></html>', {
+      return new Response('<html><a href="https://www.google.com/url?q=https%3A%2F%2Fwww.facebook.com%2Fgroups%2Feducation-hub&sa=U"><h3>Education Hub</h3></a></html>', {
         status: 200, headers: { "content-type": "text/html" }
       });
     }
@@ -192,6 +192,33 @@ test("uses a query-based Google fallback when the independent index has no match
     assert.equal(r.status, 200);
     assert.ok(calls.includes("www.google.com"));
     assert.equal(b.returned, 2);
+    assert.equal(b.results[0].url, "https://www.facebook.com/groups/education-hub/");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+
+test("uses Jina Reader as a final public search fallback", async () => {
+  const hosts = [];
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    hosts.push(parsed.hostname);
+    if (parsed.hostname === "puri.li") return json([]);
+    if (parsed.hostname === "www.google.com" || parsed.hostname === "www.bing.com") {
+      return new Response("blocked", { status: 503 });
+    }
+    if (parsed.hostname === "r.jina.ai") {
+      return new Response("[Education group](https://www.facebook.com/groups/education-hub)", {
+        status: 200, headers: { "content-type": "text/plain" }
+      });
+    }
+    throw new Error("Unexpected provider " + parsed.hostname);
+  };
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.ok(hosts.includes("r.jina.ai"));
+    assert.equal(b.returned, 1);
     assert.equal(b.results[0].url, "https://www.facebook.com/groups/education-hub/");
   } finally { globalThis.fetch = originalFetch; }
 });
