@@ -436,8 +436,8 @@ async function fetchFallbackSearchPage(provider, query) {
 
 async function fetchRedditDestinationResults(query, platform, targetType, limit) {
   const searches = [
-    { host: "www.reddit.com", q: query + " facebook group" },
-    { host: "old.reddit.com", q: query + (/\beducation\b/i.test(query) ? " teacher Facebook groups" : " Facebook groups") }
+    { host: "www.reddit.com", q: query + " groups to join" },
+    { host: "old.reddit.com", q: query + " Facebook groups" }
   ];
   for (const search of searches) {
     const url = new URL("https://" + search.host + "/search.json");
