@@ -248,6 +248,31 @@ async function fetchPuriliContext(sourceUrl) {
   }
 }
 
+async function fetchPublicDirectoryHtml(sourceUrl) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 9000);
+  try {
+    const response = await fetch(sourceUrl, {
+      headers: {
+        "accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+        "accept-language": "en-US,en;q=0.8",
+        "user-agent": "Mozilla/5.0 (compatible; smpost-search-api/1.0)"
+      },
+      redirect: "follow",
+      signal: controller.signal,
+      cf: { cacheTtl: 300, cacheEverything: false }
+    });
+    if (!response.ok) return "";
+    const contentType = response.headers.get("content-type") || "";
+    if (!/html|xhtml/i.test(contentType)) return "";
+    return (await response.text()).slice(0, 1500000);
+  } catch (_) {
+    return "";
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 function extractDestinationLinks(value) {
   const text = decodeEntities(String(value || ""));
   const pattern = /(?:https?:\/\/)?(?:www\.)?(?:facebook\.com|instagram\.com|tiktok\.com|t\.me|x\.com|twitter\.com|linkedin\.com|youtube\.com|youtu\.be|pinterest\.com)\/[^\s"'<>]+/gi;
@@ -299,19 +324,31 @@ async function searchPublicWeb(query, limit, platform, targetType) {
   // already-indexed pages and extract only canonical links on the requested platform.
   const contextLimit = Math.min(30, Math.max(12, Math.ceil(limit / 10)));
   const contexts = await Promise.all(sourcePages.slice(0, contextLimit).map(async function (source) {
-    const context = await fetchPuriliContext(source.url);
-    if (!context) return null;
-    const parts = [
+    const [html, context] = await Promise.all([
+      fetchPublicDirectoryHtml(source.url),
+      fetchPuriliContext(source.url)
+    ]);
+    const contextParts = context ? [
       context.content || "",
       context.summary || "",
       ...(Array.isArray(context.passages) ? context.passages : [])
-    ];
-    return { source, text: parts.join("\n") };
+    ] : [];
+    return { source, html, contextText: contextParts.join("\n") };
   }));
 
   for (const entry of contexts) {
-    if (!entry) continue;
-    for (const rawUrl of extractDestinationLinks(entry.text)) {
+    const candidates = [];
+    if (entry.html) {
+      for (const match of entry.html.matchAll(/\bhref\s*=\s*(["'])(.*?)\1/gi)) {
+        const href = decodeEntities(match[2] || "").trim();
+        if (!href || /^(?:javascript:|mailto:|tel:|#)/i.test(href)) continue;
+        try { candidates.push(new URL(href, entry.source.url).href); } catch (_) {}
+      }
+      candidates.push(...extractDestinationLinks(entry.html));
+    }
+    if (entry.contextText) candidates.push(...extractDestinationLinks(entry.contextText));
+
+    for (const rawUrl of candidates) {
       const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
       if (!canonical || directSeen.has(canonical)) continue;
       directSeen.add(canonical);
