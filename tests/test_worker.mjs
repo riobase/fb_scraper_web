@@ -47,6 +47,8 @@ test("TikTok profile discovery includes location and sends RSS parameters", asyn
     assert.equal(r.status,200);
     assert.match(captured.searchParams.get("q"),/Beirut, Lebanon/);
     assert.equal(captured.searchParams.get("format"),"rss");
+    assert.equal(captured.searchParams.get("mkt"),"en-US");
+    assert.equal(captured.searchParams.get("setlang"),"en-US");
     assert.equal(b.returned,1);
     assert.equal(b.results[0].url,"https://www.tiktok.com/@learnwithme");
   } finally { globalThis.fetch = originalFetch; }
@@ -67,6 +69,75 @@ test("location-specific empty RSS retries without location", async () => {
     assert.equal(b.location_relaxed,true);
     assert.equal(b.returned,1);
   } finally { globalThis.fetch=originalFetch; }
+});
+
+test("live provider probe reports Bing RSS results and locale", async () => {
+  let captured;
+  globalThis.fetch = async (url) => {
+    captured = new URL(url);
+    return new Response(rss([{title:"OpenAI",url:"https://openai.com/",snippet:"AI research."}]), {status:200});
+  };
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/status?probe=1", origin));
+    const b = await r.json();
+    assert.equal(r.status,200);
+    assert.equal(b.provider_probe.ok,true);
+    assert.equal(b.provider_probe.result_count,1);
+    assert.equal(captured.searchParams.get("q"),"OpenAI");
+    assert.equal(captured.searchParams.get("mkt"),"en-US");
+    assert.equal(captured.searchParams.get("setlang"),"en-US");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("Bing wrapped destination URLs are unwrapped before platform filtering", async () => {
+  const target = "https://www.facebook.com/groups/education-community";
+  const encoded = "a1" + Buffer.from(target).toString("base64url");
+  const wrapped = "https://www.bing.com/ck/a?u=" + encodeURIComponent(encoded);
+  globalThis.fetch = async () => new Response(rss([
+    {title:"Education Community",url:wrapped,snippet:"A public group."}
+  ]), {status:200});
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
+    const b = await r.json();
+    assert.equal(r.status,200);
+    assert.equal(b.returned,1);
+    assert.equal(b.results[0].url,"https://www.facebook.com/groups/education-community/");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("Bing repeated RSS pages stop without wasting all requested pages", async () => {
+  let calls = 0;
+  const repeated = rss(Array.from({length:10},(_,i)=>({
+    title:"Unrelated result "+i,url:"https://example.com/page/"+i,snippet:"Not a social destination."
+  })));
+  globalThis.fetch = async () => { calls++; return new Response(repeated,{status:200}); };
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
+    const b = await r.json();
+    assert.equal(r.status,200);
+    assert.equal(b.returned,0);
+    assert.equal(calls,4);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("Bing pagination continues when a later page contains a matching destination", async () => {
+  let calls = 0;
+  const firstPage = rss(Array.from({length:10},(_,i)=>({
+    title:"Unrelated result "+i,url:"https://example.com/page/"+i,snippet:"Not a social destination."
+  })));
+  const secondPage = rss([{title:"Education group",url:"https://www.facebook.com/groups/education-community",snippet:"Public group."}]);
+  globalThis.fetch = async (url) => {
+    calls++;
+    return new Response(new URL(url).searchParams.get("first")==="1" ? firstPage : secondPage,{status:200});
+  };
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
+    const b = await r.json();
+    assert.equal(r.status,200);
+    assert.equal(b.returned,1);
+    assert.equal(b.results[0].url,"https://www.facebook.com/groups/education-community/");
+    assert.equal(calls,2);
+  } finally { globalThis.fetch = originalFetch; }
 });
 
 test("provider errors are reported instead of false zero results", async () => {

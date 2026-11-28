@@ -67,9 +67,27 @@ function getAttribute(tag, name) {
 function unwrapSearchUrl(value) {
   try {
     let parsed = new URL(String(value || "").trim(), "https://duckduckgo.com");
-    if (parsed.hostname === "duckduckgo.com" || parsed.hostname.endsWith(".duckduckgo.com")) {
+    const host = parsed.hostname.toLowerCase();
+    if (host === "duckduckgo.com" || host.endsWith(".duckduckgo.com")) {
       const target = parsed.searchParams.get("uddg");
       if (target) parsed = new URL(target);
+    }
+    // Bing may wrap web-result links in /ck/a with a base64url "u=a1..." value.
+    const bingHost = parsed.hostname.toLowerCase();
+    if (bingHost === "bing.com" || bingHost.endsWith(".bing.com")) {
+      const direct = parsed.searchParams.get("url");
+      if (direct) {
+        parsed = new URL(direct);
+      } else {
+        const encoded = parsed.searchParams.get("u") || "";
+        if (encoded.startsWith("a1")) {
+          let base64 = encoded.slice(2).replace(/-/g, "+").replace(/_/g, "/");
+          base64 += "=".repeat((4 - base64.length % 4) % 4);
+          const binary = atob(base64);
+          const bytes = Uint8Array.from(binary, function (ch) { return ch.charCodeAt(0); });
+          parsed = new URL(new TextDecoder().decode(bytes));
+        }
+      }
     }
     return parsed.href;
   } catch (_) {
@@ -176,18 +194,21 @@ function extractRssResults(xml) {
 async function searchPublicWeb(query, limit, platform, targetType) {
   const results = [];
   const seen = new Set();
+  const seenPages = new Set();
   const pageSize = 10;
 
   for (let offset = 0; offset < limit; offset += pageSize) {
     const url = new URL(SEARCH_ENDPOINT);
     url.searchParams.set("q", query);
     url.searchParams.set("format", "rss");
+    url.searchParams.set("mkt", "en-US");
+    url.searchParams.set("setlang", "en-US");
     url.searchParams.set("count", String(pageSize));
     url.searchParams.set("first", String(offset + 1));
 
     const upstream = await fetch(url.toString(), {
       headers: {
-        "accept": "application/rss+xml, application/xml, text/xml;q=0.9",
+        "accept": "application/rss+xml, application/xml, text/xml, */*;q=0.9",
         "accept-language": "en-US,en;q=0.9",
         "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
       },
@@ -200,11 +221,18 @@ async function searchPublicWeb(query, limit, platform, targetType) {
 
     const feed = await upstream.text();
     const pageResults = extractRssResults(feed);
+    if (!pageResults.length) break;
+
+    // Bing RSS usually provides only a small page. Stop if its "first" offset
+    // is ignored and the same feed page is returned again.
+    const pageSignature = pageResults.map(function (item) { return item.url; }).sort().join("\n");
+    if (seenPages.has(pageSignature)) break;
+    seenPages.add(pageSignature);
+
     const matching = pageResults.filter(function (item) {
       return !!allowedDestinationUrl(item.url, platform, targetType);
     });
 
-    const before = results.length;
     for (const item of matching) {
       const canonical = allowedDestinationUrl(item.url, platform, targetType);
       if (!canonical || seen.has(canonical)) continue;
@@ -235,12 +263,31 @@ export default {
     }
 
     if (url.pathname === "/api/status") {
-      return responseJson({
+      const status = {
         ok: true,
         service: "smpost-search-api",
         search_configured: true,
         search_provider: "Bing public RSS search"
-      }, 200, origin);
+      };
+      // Optional live probe used by deployment validation; normal status checks stay cheap.
+      if (url.searchParams.get("probe") === "1") {
+        try {
+          const probeResults = await searchPublicWeb("OpenAI", 10, "other", "other");
+          status.provider_probe = {
+            ok: probeResults.length > 0,
+            result_count: probeResults.length,
+            sample_domains: probeResults.slice(0, 3).map(function (item) {
+              return new URL(item.url).hostname;
+            })
+          };
+        } catch (error) {
+          status.provider_probe = {
+            ok: false,
+            error: String(error && error.message ? error.message : "Bing RSS probe failed").slice(0, 240)
+          };
+        }
+      }
+      return responseJson(status, 200, origin);
     }
 
     if (url.pathname !== "/api/discover") {

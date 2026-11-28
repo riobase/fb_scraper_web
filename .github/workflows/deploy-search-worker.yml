@@ -52,6 +52,34 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: deploy
 
+      - name: Verify live Bing RSS through the deployed Worker
+        if: steps.credentials.outputs.ready == 'true'
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          const endpoint = "https://smpost-search-api.mycamp.workers.dev/api/status?probe=1";
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 20000);
+          try {
+            const response = await fetch(endpoint, {
+              headers: { Accept: "application/json" },
+              cache: "no-store",
+              signal: controller.signal
+            });
+            const payload = await response.json();
+            const probe = payload.provider_probe || {};
+            console.log(JSON.stringify({ http_status: response.status, provider_probe: probe }));
+            if (!response.ok || !probe.ok || !(probe.result_count > 0)) {
+              throw new Error("The Worker deployed, but its live Bing RSS search probe returned no usable results.");
+            }
+            await import("node:fs/promises").then(({ appendFile }) =>
+              appendFile(process.env.GITHUB_STEP_SUMMARY,
+                "Live Bing RSS probe: passed (" + probe.result_count + " usable results).\n"));
+          } finally {
+            clearTimeout(timeout);
+          }
+          NODE
+
       - name: Show deployed backend URL
         if: steps.credentials.outputs.ready == 'true'
         env:
