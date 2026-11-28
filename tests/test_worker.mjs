@@ -20,7 +20,9 @@ test("status reports Purili as the public search provider and preserves CORS", a
 test("Facebook group search uses Purili and filters unrelated URLs", async () => {
   let captured;
   globalThis.fetch = async (url) => {
-    captured = new URL(url);
+    const parsed = new URL(url);
+    if (parsed.pathname === "/api/context") return new Response(JSON.stringify({ content: "" }), { status: 200 });
+    captured = parsed;
     return json([
       { title: "Education Hub", url: "https://www.facebook.com/groups/education-hub", description: "Public education group." },
       { title: "Education page", url: "https://www.facebook.com/education-page" },
@@ -45,7 +47,9 @@ test("Facebook group search uses Purili and filters unrelated URLs", async () =>
 test("search paginates through Purili when hasNext is true", async () => {
   const pages = [];
   globalThis.fetch = async (url) => {
-    const page = Number(new URL(url).searchParams.get("page"));
+    const parsed = new URL(url);
+    if (parsed.pathname === "/api/context") return new Response(JSON.stringify({ content: "" }), { status: 200 });
+    const page = Number(parsed.searchParams.get("page"));
     pages.push(page);
     if (page === 1) return json([{ title: "Unrelated", url: "https://example.com/education" }], { hasNext: true });
     return json([{ title: "TikTok educator", url: "https://www.tiktok.com/@educator", description: "Learning content." }], { hasNext: false });
