@@ -167,6 +167,35 @@ test("provider HTTP errors are surfaced instead of reported as empty matches", a
   } finally { globalThis.fetch = originalFetch; }
 });
 
+
+test("uses a query-based Google fallback when the independent index has no matches", async () => {
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    calls.push(parsed.hostname);
+    if (parsed.hostname === "puri.li") return json([]);
+    if (parsed.hostname === "www.google.com") {
+      return new Response('<html><a href="https://www.facebook.com/groups/education-hub"><h3>Education Hub</h3></a></html>', {
+        status: 200, headers: { "content-type": "text/html" }
+      });
+    }
+    if (parsed.hostname === "www.bing.com") {
+      return new Response('<html><li class="b_algo"><h2><a href="https://www.facebook.com/groups/teacher-network">Education Teacher Network</a></h2><p>Education community.</p></li></html>', {
+        status: 200, headers: { "content-type": "text/html" }
+      });
+    }
+    throw new Error("Unexpected provider " + parsed.hostname);
+  };
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.ok(calls.includes("www.google.com"));
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://www.facebook.com/groups/education-hub/");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("rejects other website origins", async () => {
   const r = await worker.fetch(new Request("https://worker.example/api/status", { headers: { Origin: "https://evil.example" } }));
   assert.equal(r.status, 403);
