@@ -22,6 +22,7 @@ test("Facebook group search uses Purili and filters unrelated URLs", async () =>
   globalThis.fetch = async (url) => {
     const parsed = new URL(url);
     if (parsed.pathname === "/api/context") return new Response(JSON.stringify({ content: "" }), { status: 200 });
+    if (parsed.hostname !== "puri.li") return new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } });
     captured = parsed;
     return json([
       { title: "Education Hub", url: "https://www.facebook.com/groups/education-hub", description: "Public education group." },
@@ -49,6 +50,7 @@ test("search paginates through Purili when hasNext is true", async () => {
   globalThis.fetch = async (url) => {
     const parsed = new URL(url);
     if (parsed.pathname === "/api/context") return new Response(JSON.stringify({ content: "" }), { status: 200 });
+    if (parsed.hostname !== "puri.li") return new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } });
     const page = Number(parsed.searchParams.get("page"));
     pages.push(page);
     if (page === 1) return json([{ title: "Unrelated", url: "https://example.com/education" }], { hasNext: true });
