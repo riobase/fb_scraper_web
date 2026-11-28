@@ -435,49 +435,58 @@ async function fetchFallbackSearchPage(provider, query) {
 }
 
 async function fetchRedditDestinationResults(query, platform, targetType, limit) {
-  const url = new URL("https://www.reddit.com/search.json");
-  url.searchParams.set("q", query + " " + platform + " " + targetType);
-  url.searchParams.set("limit", "50");
-  url.searchParams.set("sort", "relevance");
-  url.searchParams.set("raw_json", "1");
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 6500);
-  try {
-    const response = await fetch(url.toString(), {
-      headers: {
-        "accept": "application/json",
-        "user-agent": "Mozilla/5.0 (compatible; smpost-search-api/1.0; public destination discovery)"
-      },
-      signal: controller.signal,
-      cf: { cacheTtl: 0, cacheEverything: false }
-    });
-    if (!response.ok) throw new Error("Reddit search returned HTTP " + response.status);
-    const payload = await response.json();
-    const posts = payload && payload.data && Array.isArray(payload.data.children) ? payload.data.children : [];
-    const results = [];
-    const seen = new Set();
-    for (const child of posts) {
-      const post = child && child.data ? child.data : {};
-      const title = String(post.title || "").slice(0, 240);
-      const body = String(post.selftext || "");
-      if (!topicMatches(query, title, body)) continue;
-      const candidates = [String(post.url || ""), ...extractDestinationLinks(body)];
-      for (const candidate of candidates) {
-        const canonical = allowedDestinationUrl(candidate, platform, targetType);
-        if (!canonical || seen.has(canonical)) continue;
-        seen.add(canonical);
-        results.push({
-          title: title || canonical,
-          url: canonical,
-          snippet: body.slice(0, 600)
-        });
-        if (results.length >= limit) return results;
+  const searches = [
+    { host: "www.reddit.com", q: query + " facebook group" },
+    { host: "old.reddit.com", q: query + (/\beducation\b/i.test(query) ? " teacher Facebook groups" : " Facebook groups") }
+  ];
+  for (const search of searches) {
+    const url = new URL("https://" + search.host + "/search.json");
+    url.searchParams.set("q", search.q);
+    url.searchParams.set("limit", "50");
+    url.searchParams.set("sort", "relevance");
+    url.searchParams.set("raw_json", "1");
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6500);
+    try {
+      const response = await fetch(url.toString(), {
+        headers: {
+          "accept": "application/json",
+          "user-agent": "Mozilla/5.0 (compatible; smpost-search-api/1.0; public destination discovery)"
+        },
+        signal: controller.signal,
+        cf: { cacheTtl: 300, cacheEverything: true }
+      });
+      if (!response.ok) continue;
+      const payload = await response.json();
+      const posts = payload && payload.data && Array.isArray(payload.data.children) ? payload.data.children : [];
+      const results = [];
+      const seen = new Set();
+      for (const child of posts) {
+        const post = child && child.data ? child.data : {};
+        const title = String(post.title || "").slice(0, 240);
+        const body = String(post.selftext || "");
+        if (!topicMatches(query, title, body)) continue;
+        const candidates = [String(post.url || ""), ...extractDestinationLinks(body)];
+        for (const candidate of candidates) {
+          const canonical = allowedDestinationUrl(candidate, platform, targetType);
+          if (!canonical || seen.has(canonical)) continue;
+          seen.add(canonical);
+          results.push({
+            title: title || canonical,
+            url: canonical,
+            snippet: body.slice(0, 600)
+          });
+          if (results.length >= limit) return results;
+        }
       }
+      if (results.length) return results;
+    } catch (_) {
+      // Try the alternate public Reddit hostname/query below.
+    } finally {
+      clearTimeout(timeout);
     }
-    return results;
-  } finally {
-    clearTimeout(timeout);
   }
+  return [];
 }
 
 async function searchPublicWeb(query, limit, platform, targetType, topicQuery) {
