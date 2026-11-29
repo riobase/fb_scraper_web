@@ -483,6 +483,7 @@ async function fetchFallbackSearchPage(provider, query) {
     if (provider.startsWith("jina")) {
       const engine = provider === "jina-bing" ? "https://www.bing.com/search" :
         provider === "jina-yahoo" ? "https://search.yahoo.com/search" :
+        provider === "jina-brave" ? "https://search.brave.com/search" :
         "https://www.google.com/search";
       const url = new URL("https://r.jina.ai/" + engine);
       url.searchParams.set(provider === "jina-yahoo" ? "p" : "q", query);
@@ -495,6 +496,35 @@ async function fetchFallbackSearchPage(provider, query) {
       });
       if (!response.ok) throw new Error("Jina Reader returned HTTP " + response.status);
       return extractJinaResults(await response.text());
+    }
+
+    if (provider === "bing") {
+      // Prefer Bing's structured RSS output. It avoids depending on fragile
+      // result-page CSS classes; fall back to the HTML parser if RSS is blocked
+      // or Bing returns an empty/non-RSS response.
+      const rssUrl = new URL(SEARCH_ENDPOINT);
+      rssUrl.searchParams.set("q", query);
+      rssUrl.searchParams.set("format", "rss");
+      rssUrl.searchParams.set("count", "50");
+      rssUrl.searchParams.set("setlang", "en-US");
+      try {
+        const rssResponse = await fetch(rssUrl.toString(), {
+          headers: {
+            "accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.5",
+            "accept-language": "en-US,en;q=0.9",
+            "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+          },
+          signal: controller.signal,
+          cf: { cacheTtl: 0, cacheEverything: false }
+        });
+        if (rssResponse.ok) {
+          const rssText = await rssResponse.text();
+          const rssResults = extractRssResults(rssText);
+          if (rssResults.length) return rssResults;
+        }
+      } catch (_) {
+        // The RSS endpoint is experimental; HTML remains a compatibility fallback.
+      }
     }
 
     const url = new URL(provider === "google" ? "https://www.google.com/search" : "https://www.bing.com/search");
@@ -656,6 +686,41 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
   const sourceSeen = new Set();
   const directResults = [];
   const directSeen = new Set();
+
+  // The first pass is deliberately site-scoped. Run Bing against that exact
+  // scoped query too; previously the only Bing request happened on a later,
+  // unscoped retry, which returned generic topic pages instead of destinations.
+  if (isPlatformScopedQuery(query)) {
+    try {
+      const scopedBingResults = await fetchFallbackSearchPage("bing", query);
+      if (Array.isArray(diagnostics)) diagnostics.push({
+        provider: "Bing scoped search", status: "ok", result_count: scopedBingResults.length,
+        samples: scopedBingResults.slice(0, 5).map(function (item) {
+          return { title: String(item.title || "").slice(0, 180), url: String(item.url || "").slice(0, 300), snippet: String(item.snippet || "").slice(0, 240) };
+        })
+      });
+      for (const item of scopedBingResults) {
+        const sourceUrl = String(item.url || "").trim();
+        const canonical = allowedDestinationUrl(sourceUrl, platform, targetType);
+        if (canonical && !directSeen.has(canonical)) {
+          directSeen.add(canonical);
+          directResults.push({ title: String(item.title || canonical).slice(0, 240), url: canonical, snippet: String(item.snippet || "").slice(0, 600) });
+        } else if (!canonical && topicMatches(relevanceQuery, item.title, item.snippet)) {
+          const safeUrl = safePublicDirectoryUrl(sourceUrl);
+          if (safeUrl && !sourceSeen.has(safeUrl)) {
+            sourceSeen.add(safeUrl);
+            sourcePages.push({ url: safeUrl, title: String(item.title || safeUrl).slice(0, 240), description: String(item.snippet || "").slice(0, 600) });
+          }
+        }
+      }
+    } catch (error) {
+      if (Array.isArray(diagnostics)) diagnostics.push({
+        provider: "Bing scoped search", status: "error", result_count: 0,
+        detail: String(error && error.message ? error.message : "Bing scoped search failed").slice(0, 160)
+      });
+    }
+  }
+
   // Prefer a supported search API over scraping SERP HTML. The key is a
   // Cloudflare Worker secret (BRAVE_API_KEY), never a browser or repository value.
   if (env && env.BRAVE_API_KEY) {
@@ -801,7 +866,9 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     // Public search engines often return directory/article pages rather than
     // the social destination URL itself. Inspect a small number of relevant
     // pages and extract only links matching the requested network and type.
-    const providers = ["google", "bing", "jina-google", "jina-brave", "searxng"];
+    const providers = isPlatformScopedQuery(query)
+      ? ["google", "jina-google", "jina-brave", "searxng"]
+      : ["google", "bing", "jina-google", "jina-brave", "searxng"];
     const fallbackBatches = await Promise.all(providers.map(async function (provider) {
       try {
         const pageResults = await fetchFallbackSearchPage(provider, query);
