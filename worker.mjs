@@ -115,7 +115,10 @@ function topicTerms(query) {
 }
 
 function isPlatformScopedQuery(query) {
-  return /(?:^|\\s)site:(?:www\\.)?(?:facebook\\.com|instagram\\.com|tiktok\\.com|t\\.me|x\\.com|twitter\\.com|linkedin\\.com|youtube\\.com|pinterest\\.com)/i.test(String(query || ""));
+  // A site: operator can follow the start of a query, whitespace, or a
+  // parenthesis (for example "(site:x.com OR site:twitter.com)").
+  // Use real regex whitespace escapes; double-escaped tokens look for "\\s".
+  return /(?:^|[\s(])site:(?:www\.)?(?:facebook\.com|instagram\.com|tiktok\.com|t\.me|x\.com|twitter\.com|linkedin\.com|youtube\.com|pinterest\.com)/i.test(String(query || ""));
 }
 
 function topicMatches(query, title, description) {
