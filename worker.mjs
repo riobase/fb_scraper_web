@@ -388,9 +388,10 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
   const addIfRelevant = function (rawUrl, evidence) {
     let resolved = "";
     try { resolved = new URL(unwrapSearchUrl(rawUrl), baseUrl || "https://example.com").href; } catch (_) { return; }
-    const canonicalEvidence = String(evidence || "") + " " + (() => {
-      try { return decodeURIComponent(new URL(resolved).pathname).replace(/[._\-/]+/g, " "); } catch (_) { return ""; }
-    })();
+    // Do not treat a topic-looking handle alone as proof: generic brand
+    // accounts often have broad names (for example @education_com). The
+    // destination's visible label or nearby contextual text must qualify it.
+    const canonicalEvidence = String(evidence || "");
     if (!topicMatches(topicQuery, canonicalEvidence, "") || seen.has(resolved)) return;
     seen.add(resolved);
     results.push(resolved);
