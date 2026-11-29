@@ -685,3 +685,29 @@ test("education search expands to related learning and technology terms when exa
     assert.ok(puriliQueries.some((q) => q.includes("(education OR learn OR learning OR school OR schools OR teacher OR teaching OR tech OR technology)")));
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test("extracts social icon links using their own directory card context", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/api/context") return new Response(JSON.stringify({ content: "" }), { status: 200 });
+    if (parsed.hostname === "directory.example") {
+      return new Response('<html><article class="result-card"><h2>Education for Everyone</h2><p>Community resources for teachers and students</p><a href="https://www.instagram.com/educommunity/">Instagram</a></article><a href="https://www.instagram.com/generic_brand/">Instagram</a></html>', {
+        status: 200, headers: { "content-type": "text/html" }
+      });
+    }
+    if (parsed.pathname === "/api/search") {
+      const q = parsed.searchParams.get("q") || "";
+      if (q.startsWith("site:")) return json([]);
+      return json([{ title: "Education communities directory", url: "https://directory.example/education", description: "Education communities" }]);
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=instagram&type=profile&limit=10", origin));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://www.instagram.com/educommunity");
+  } finally { globalThis.fetch = originalFetch; }
+});
