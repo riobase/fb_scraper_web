@@ -535,7 +535,7 @@ test("validates direct search destinations and query scopes for every supported 
     const actualUrl = new URL(b.results[0].url);
     const expectedUrl = new URL(destination);
     assert.equal(actualUrl.origin, expectedUrl.origin);
-    assert.equal(actualUrl.pathname.replace(/\\/+$/, ""), expectedUrl.pathname.replace(/\\/+$/, ""));
+    assert.equal(actualUrl.pathname.replace(/\/+$/, ""), expectedUrl.pathname.replace(/\/+$/, ""));
   }
   globalThis.fetch = originalFetch;
 });
