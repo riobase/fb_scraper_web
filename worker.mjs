@@ -1018,6 +1018,9 @@ export default {
         for (const item of rawResults) {
           const safeUrl = allowedDestinationUrl(item.url, platform, targetType);
           if (!safeUrl || seen.has(safeUrl)) continue;
+          // A platform/domain match alone is not enough: require the requested
+          // topic (or a curated related term) in the result title/snippet.
+          if (!topicMatches(query, item.title, item.snippet)) continue;
           seen.add(safeUrl);
           results.push({
             title: item.title.slice(0, 240),
@@ -1087,7 +1090,7 @@ export default {
 
       let topicExpanded = false;
       const relatedTopicQuery = buildRelatedTopicQuery(query);
-      if (relatedTopicQuery && results.length < requestedLimit) {
+      if (relatedTopicQuery && results.length === 0) {
         const relatedSearchQuery = [
           scope,
           relatedTopicQuery,
