@@ -626,7 +626,12 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     let payload;
     try {
       payload = await fetchPuriliPage(query, page);
-      if (Array.isArray(diagnostics)) diagnostics.push({ provider: "Purili", status: "ok", result_count: payload.results.length });
+      if (Array.isArray(diagnostics)) diagnostics.push({
+        provider: "Purili", status: "ok", result_count: payload.results.length,
+        samples: payload.results.slice(0, 5).map(function (item) {
+          return { title: String(item.title || "").slice(0, 180), url: String(item.url || "").slice(0, 300), description: String(item.description || "").slice(0, 240) };
+        })
+      });
     } catch (error) {
       if (Array.isArray(diagnostics)) diagnostics.push({ provider: "Purili", status: "error", result_count: 0, detail: String(error && error.message ? error.message : "Purili search failed").slice(0, 160) });
       // Purili is one provider, not a hard dependency. Continue to other
@@ -670,6 +675,13 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     return { source, html: await fetchPublicDirectoryHtml(source.url) };
   }));
 
+  if (Array.isArray(diagnostics) && sourceBatch.length) diagnostics.push({
+    provider: "Purili directory pages", status: "ok",
+    result_count: htmlPages.filter(function (entry) { return !!entry.html; }).length,
+    samples: htmlPages.map(function (entry) {
+      return { title: entry.source.title, url: entry.source.url, html_chars: entry.html.length, destination_links: extractDestinationLinks(entry.html).length };
+    }).slice(0, 5)
+  });
   for (const entry of htmlPages) {
     const candidates = [];
     if (entry.html) {
@@ -715,7 +727,12 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     const fallbackBatches = await Promise.all(providers.map(async function (provider) {
       try {
         const pageResults = await fetchFallbackSearchPage(provider, query);
-        if (Array.isArray(diagnostics)) diagnostics.push({ provider: provider, status: "ok", result_count: pageResults.length });
+        if (Array.isArray(diagnostics)) diagnostics.push({
+          provider: provider, status: "ok", result_count: pageResults.length,
+          samples: pageResults.slice(0, 5).map(function (item) {
+            return { title: String(item.title || "").slice(0, 180), url: String(item.url || "").slice(0, 300), snippet: String(item.snippet || "").slice(0, 240) };
+          })
+        });
         return pageResults;
       } catch (error) {
         if (Array.isArray(diagnostics)) diagnostics.push({ provider: provider, status: "error", result_count: 0, detail: String(error && error.message ? error.message : "Search request failed").slice(0, 160) });
@@ -752,6 +769,13 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     const directoryHtml = await Promise.all(fallbackDirectoryPages.slice(0, directoryLimit).map(async function (source) {
       return { source, html: await fetchPublicDirectoryHtml(source.url) };
     }));
+    if (Array.isArray(diagnostics) && fallbackDirectoryPages.length) diagnostics.push({
+      provider: "Web directory pages", status: "ok",
+      result_count: directoryHtml.filter(function (entry) { return !!entry.html; }).length,
+      samples: directoryHtml.map(function (entry) {
+        return { title: entry.source.title, url: entry.source.url, html_chars: entry.html.length, destination_links: extractDestinationLinks(entry.html).length };
+      }).slice(0, 5)
+    });
     for (const entry of directoryHtml) {
       if (!entry.html) continue;
       const candidates = [];
@@ -799,10 +823,11 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
 function summarizeSearchSources(attempts) {
   const providers = new Map();
   for (const attempt of (Array.isArray(attempts) ? attempts : [])) {
-    const current = providers.get(attempt.provider) || { provider: attempt.provider, successful_calls: 0, failed_calls: 0, raw_results: 0, last_error: "" };
+    const current = providers.get(attempt.provider) || { provider: attempt.provider, successful_calls: 0, failed_calls: 0, raw_results: 0, last_error: "", samples: [] };
     if (attempt.status === "ok") {
       current.successful_calls += 1;
       current.raw_results += Number(attempt.result_count || 0);
+      if (Array.isArray(attempt.samples)) current.samples = current.samples.concat(attempt.samples).slice(0, 8);
     } else {
       current.failed_calls += 1;
       current.last_error = String(attempt.detail || "Provider request failed").slice(0, 160);
