@@ -60,7 +60,7 @@ function stripMarkup(value) {
 }
 
 function getAttribute(tag, name) {
-  const match = String(tag || "").match(new RegExp(name + "\\s*=\\s*(['\"])(.*?)\\1", "i"));
+  const match = String(tag || "").match(new RegExp("\\b" + name + "\\s*=\\s*(['\"])(.*?)\\1", "i"));
   return match ? decodeEntities(match[2]) : "";
 }
 
@@ -118,24 +118,89 @@ function isPlatformScopedQuery(query) {
   return /(?:^|\s)site:(?:www\.)?(?:facebook\.com|instagram\.com|tiktok\.com|t\.me|x\.com|twitter\.com|linkedin\.com|youtube\.com|pinterest\.com)/i.test(String(query || ""));
 }
 
+const TOPIC_RELATED_TERMS = {
+  education: ["educational", "educator", "educators", "teacher", "teachers", "teaching", "school", "schools", "learning", "academic", "academics", "tutor", "tutors", "student", "students", "university", "universities", "college", "colleges"],
+  fitness: ["exercise", "exercises", "workout", "workouts", "gym", "gyms", "training", "wellness", "bodybuilding"],
+  technology: ["tech", "software", "developer", "developers", "programming", "computer", "computers", "artificial intelligence", "digital"],
+  music: ["musician", "musicians", "song", "songs", "singer", "singers", "band", "bands", "audio", "instrument", "instruments"],
+  travel: ["tourism", "tourist", "tourists", "vacation", "vacations", "trip", "trips", "traveler", "travelers", "destination", "destinations"],
+  food: ["cooking", "cook", "recipe", "recipes", "cuisine", "culinary", "restaurant", "restaurants", "chef", "chefs"],
+  business: ["entrepreneur", "entrepreneurs", "entrepreneurship", "startup", "startups", "company", "companies", "commerce"],
+  marketing: ["advertising", "advertisement", "branding", "promotion", "social media", "content marketing"],
+  photography: ["photo", "photos", "photographer", "photographers", "camera", "cameras", "videography"],
+  gaming: ["game", "games", "gamer", "gamers", "videogame", "videogames", "esports"],
+  beauty: ["makeup", "cosmetics", "skincare", "skin care", "salon", "salons"],
+  fashion: ["style", "clothing", "outfit", "outfits", "apparel", "designer"],
+  parenting: ["parent", "parents", "family", "families", "childcare", "mother", "father"],
+  health: ["wellness", "healthcare", "medical", "medicine", "nutrition", "fitness"],
+  "real estate": ["realty", "property", "properties", "realtor", "realtors", "housing"]
+};
+
+function topicWordVariants(word) {
+  const normalized = String(word || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  if (!normalized) return [];
+  const variants = new Set([normalized, ...(TOPIC_RELATED_TERMS[normalized] || [])]);
+  // Add conservative spelling/inflection forms for topics not in the curated list.
+  if (normalized.length > 4) {
+    if (normalized.endsWith("ies")) variants.add(normalized.slice(0, -3) + "y");
+    if (normalized.endsWith("s") && !normalized.endsWith("ss")) variants.add(normalized.slice(0, -1));
+    if (normalized.endsWith("ing") && normalized.length > 6) {
+      const stem = normalized.slice(0, -3);
+      variants.add(stem);
+      variants.add(stem + "e");
+    }
+    if (normalized.endsWith("ed") && normalized.length > 5) variants.add(normalized.slice(0, -2));
+    if (normalized.endsWith("y")) variants.add(normalized.slice(0, -1) + "ies");
+    else variants.add(normalized + "s");
+  }
+  return Array.from(variants).slice(0, 24);
+}
+
+function hasTopicVariant(text, variant) {
+  const normalizedText = String(text || "").toLowerCase();
+  const normalizedVariant = String(variant || "").toLowerCase();
+  if (!normalizedVariant) return false;
+  if (normalizedVariant.includes(" ")) return normalizedText.includes(normalizedVariant);
+  return normalizedText.split(/[^a-z0-9]+/).includes(normalizedVariant);
+}
+
 function topicMatches(query, title, description) {
   const terms = topicTerms(query);
   if (!terms.length) return true;
+  const groups = terms.map(topicWordVariants);
   const titleText = String(title || "").toLowerCase();
   const descriptionText = String(description || "").toLowerCase();
-  const matchesTerm = function (text, term) {
-    if (text.includes(term)) return true;
-    // Stems and closely related terms keep topic matching useful across wording.
-    if (term.length >= 7 && text.includes(term.slice(0, 5))) return true;
-    if (term === "education") return /educat|teacher|school|classroom|learning|academic|teach/i.test(text);
-    return false;
+  const matchesGroup = function (text, variants) {
+    return variants.some(function (variant) { return hasTopicVariant(text, variant); });
   };
-  const titleMatches = terms.filter(function (term) { return matchesTerm(titleText, term); }).length;
-  const descriptionMatches = terms.filter(function (term) { return matchesTerm(descriptionText, term); }).length;
+  const titleMatches = groups.filter(function (variants) { return matchesGroup(titleText, variants); }).length;
+  const descriptionMatches = groups.filter(function (variants) { return matchesGroup(descriptionText, variants); }).length;
   const required = terms.length === 1 ? 1 : Math.min(2, Math.ceil(terms.length / 2));
   return titleMatches >= required || (titleMatches > 0 && titleMatches + descriptionMatches >= required);
 }
 
+function buildRelatedTopicQuery(query) {
+  const original = String(query || "").trim();
+  if (!original) return "";
+  const words = original.split(/\s+/);
+  const variants = new Set([original]);
+  for (let index = 0; index < words.length; index++) {
+    const token = words[index];
+    const normalized = token.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "");
+    const related = topicWordVariants(normalized).filter(function (candidate) { return candidate !== normalized; });
+    for (const candidate of related) {
+      const changed = words.slice();
+      changed[index] = token.replace(normalized, candidate);
+      variants.add(changed.join(" "));
+      if (variants.size >= 12) break;
+    }
+    if (variants.size >= 12) break;
+  }
+  if (variants.size <= 1) return "";
+  return "(" + Array.from(variants).map(function (variant) {
+    return '"' + variant.replace(/"/g, "") + '"';
+  }).join(" OR ") + ")";
+}
 function allowedDestinationUrl(value, platform, targetType) {
   let parsed;
   try {
@@ -1020,6 +1085,57 @@ export default {
         }
       }
 
+      let topicExpanded = false;
+      const relatedTopicQuery = buildRelatedTopicQuery(query);
+      if (relatedTopicQuery && results.length < requestedLimit) {
+        const relatedSearchQuery = [
+          scope,
+          relatedTopicQuery,
+          location && !locationRelaxed ? location : ""
+        ].filter(Boolean).join(" ") + (platform === "facebook" && targetType === "page" ? " -site:facebook.com/groups" : "");
+        rawResults = await searchPublicWeb(
+          relatedSearchQuery,
+          candidateLimit,
+          platform,
+          targetType,
+          query,
+          providerAttempts,
+          true
+        );
+        const relatedResults = collect(rawResults);
+        const known = new Set(results.map(function (item) { return item.url; }));
+        for (const item of relatedResults) {
+          if (!known.has(item.url)) {
+            results.push(item);
+            known.add(item.url);
+            topicExpanded = true;
+          }
+          if (results.length >= requestedLimit) break;
+        }
+        if (results.length < requestedLimit && location && !locationRelaxed) {
+          rawResults = await searchPublicWeb(
+            [scope, relatedTopicQuery].filter(Boolean).join(" ") +
+              (platform === "facebook" && targetType === "page" ? " -site:facebook.com/groups" : ""),
+            candidateLimit,
+            platform,
+            targetType,
+            query,
+            providerAttempts,
+            true
+          );
+          const broaderRelated = collect(rawResults);
+          for (const item of broaderRelated) {
+            if (!known.has(item.url)) {
+              results.push(item);
+              known.add(item.url);
+              topicExpanded = true;
+            }
+            if (results.length >= requestedLimit) break;
+          }
+          if (topicExpanded) locationRelaxed = true;
+        }
+      }
+
       const searchSources = summarizeSearchSources(providerAttempts);
       if (!results.length && searchSources.available_count === 0) {
         return responseJson({
@@ -1036,6 +1152,7 @@ export default {
         query: query,
         location: location,
         location_relaxed: locationRelaxed,
+        topic_expanded: topicExpanded,
         platform: platform,
         type: targetType,
         source: searchSources.providers.filter(function (item) { return item.successful_calls > 0; }).map(function (item) { return item.provider; }).join(", "),
