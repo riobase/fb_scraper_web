@@ -1139,7 +1139,7 @@ export default {
       };
 
       const providerAttempts = [];
-      let rawResults = await searchPublicWeb(searchQuery, candidateLimit, platform, targetType, query, providerAttempts, false, env);
+      let rawResults = await searchPublicWeb(searchQuery, candidateLimit, platform, targetType, query, providerAttempts, true, env);
       let results = collect(rawResults);
       let locationRelaxed = false;
 
@@ -1149,7 +1149,7 @@ export default {
       if (expandedTopic && results.length < requestedLimit) {
         const expandedSearchQuery = (scope + " " + expandedTopic + (location ? " " + location : "")).trim();
         const expandedTopicResults = collect(await searchPublicWeb(
-          expandedSearchQuery, candidateLimit, platform, targetType, query, providerAttempts, false, env
+          expandedSearchQuery, candidateLimit, platform, targetType, query, providerAttempts, true, env
         ));
         const knownTopicUrls = new Set(results.map(function (item) { return item.url; }));
         for (const item of expandedTopicResults) {
