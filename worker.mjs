@@ -709,7 +709,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
       if (!sourceUrl || sourceSeen.has(sourceUrl)) continue;
       sourceSeen.add(sourceUrl);
       const directUrl = allowedDestinationUrl(sourceUrl, platform, targetType);
-      if (directUrl && (isPlatformScopedQuery(query) || topicMatches(relevanceQuery, item.title, item.description)) && !directSeen.has(directUrl)) {
+      if (directUrl && topicMatches(relevanceQuery, item.title, item.description) && !directSeen.has(directUrl)) {
         directSeen.add(directUrl);
         directResults.push({
           title: String(item.title || directUrl).slice(0, 240),
@@ -775,7 +775,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
 
     for (const rawUrl of candidates) {
       const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
-      if (!canonical || !(isPlatformScopedQuery(query) || topicMatches(relevanceQuery, entry.source.title, entry.source.description)) || directSeen.has(canonical)) continue;
+      if (!canonical || !topicMatches(relevanceQuery, entry.source.title, entry.source.description) || directSeen.has(canonical)) continue;
       directSeen.add(canonical);
       directResults.push({
         title: entry.source.title + " — " + new URL(canonical).pathname.replace(/\/+$/, ""),
@@ -817,7 +817,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     for (const pageResults of fallbackBatches) {
       for (const item of pageResults) {
         const canonical = allowedDestinationUrl(item.url, platform, targetType);
-        if (canonical && (isPlatformScopedQuery(fallbackQuery) || topicMatches(relevanceQuery, item.title, item.snippet)) && !directSeen.has(canonical)) {
+        if (canonical && topicMatches(relevanceQuery, item.title, item.snippet) && !directSeen.has(canonical)) {
           directSeen.add(canonical);
           directResults.push({ title: String(item.title || canonical).slice(0, 240), url: canonical, snippet: String(item.snippet || "").slice(0, 600) });
         } else if (!canonical && topicMatches(relevanceQuery, item.title, item.snippet)) {
