@@ -590,7 +590,7 @@ test("keeps valid platform destinations returned by a relevant public search eve
   };
   try {
     const response = await worker.fetch(new Request(
-      "https://worker.example/api/discover?q=education&platform=tiktok&type=profile&limit=5",
+      "https://worker.example/api/discover?q=education&platform=tiktok&type=profile&limit=25",
       origin
     ));
     const payload = await response.json();
