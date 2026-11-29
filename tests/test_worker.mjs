@@ -561,3 +561,48 @@ test("uses Bing's structured RSS feed for a platform-scoped destination search",
     assert.ok(requested.some((url) => url.hostname === "www.bing.com" && url.searchParams.get("format") === "rss"));
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test("education search expands to related learning and technology terms when exact results are short", async () => {
+  const puriliQueries = [];
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li" && parsed.pathname === "/api/search") {
+      const q = parsed.searchParams.get("q") || "";
+      puriliQueries.push(q);
+      if (q.includes("(education OR learn OR learning OR school OR schools OR teacher OR teaching OR tech OR technology)")) {
+        return json([
+          { title: "Learning Hub", url: "https://www.tiktok.com/@learninghub", description: "Learning and study resources." },
+          { title: "Technology for Students", url: "https://www.tiktok.com/@studenttech", description: "Technology education content." }
+        ]);
+      }
+      return json([
+        { title: "Education Creator", url: "https://www.tiktok.com/@educationcreator", description: "Education content." }
+      ]);
+    }
+    if (parsed.hostname === "www.bing.com") {
+      return new Response('<rss version="2.0"><channel></channel></rss>', {
+        status: 200, headers: { "content-type": "application/rss+xml" }
+      });
+    }
+    return new Response("", { status: 200, headers: { "content-type": "text/html" } });
+  };
+  try {
+    const response = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=education&platform=tiktok&type=profile&limit=3",
+      origin
+    ));
+    const payload = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(payload.returned, 3);
+    assert.deepEqual(
+      payload.results.map((item) => item.url).sort(),
+      [
+        "https://www.tiktok.com/@educationcreator",
+        "https://www.tiktok.com/@learninghub",
+        "https://www.tiktok.com/@studenttech"
+      ].sort()
+    );
+    assert.ok(puriliQueries.some((q) => q.includes("(education OR learn OR learning OR school OR schools OR teacher OR teaching OR tech OR technology)")));
+  } finally { globalThis.fetch = originalFetch; }
+});
