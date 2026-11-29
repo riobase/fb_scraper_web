@@ -8,7 +8,7 @@ The repository remains \`riobase/socialpost\`. Do not rename it.
 
 ## Public destination search backend
 
-The frontend is hosted by GitHub Pages, which serves static files and cannot run the Python API. The search API is now implemented as a Cloudflare Worker in \`worker.mjs\`. It uses DuckDuckGo's public web index; no Brave API key or Render service is required.
+The frontend is hosted by GitHub Pages, which serves static files and cannot run the Python API. The search API is implemented as a Cloudflare Worker in \`worker.mjs\`. It combines publicly indexed web results with links surfaced from public community posts; no separate Brave API key is required.
 
 ### One-time deployment connection
 
@@ -30,6 +30,8 @@ Cloudflare's official deployment instructions: https://developers.cloudflare.com
 
 The destination finder supports several platform rows in one search. Choose Facebook, Instagram, TikTok, Telegram, X, LinkedIn, YouTube, Pinterest, or Other, with the destination type appropriate to that platform. Add another platform row to search several networks together. Each result has one checkbox: checking it immediately saves the destination and selects it for the post; unchecking it removes it from the current post selection. There is no separate Add-result action or second manual destination-add step.
 
+The Worker combines the Purili public index, Google and Bing result pages, Jina Reader fallbacks for Google and Brave, SearXNG metasearch, Reddit public posts, and (for Facebook Groups) Facebook's publicly accessible group search page. Independent web providers run concurrently to reduce serial timeouts. Every discovery response includes per-provider health details, so provider outages can be distinguished from genuine searches with no matching public results.
+
 The optional location is included in each platform search. The requested result count is a maximum per platform; the Worker fetches up to five times that number of raw candidates before filtering and deduplicating destination links. Public search engines may still return fewer valid matches than requested.
 
 Saved results retain their platform and destination type. Facebook post-result links are normalized to the parent group URL to avoid saving multiple posts from the same group as separate destinations.
@@ -40,7 +42,7 @@ The planner supports one date, a daily recurrence, or user-selected dates, plus 
 
 ### Search limitations
 
-Search results are publicly indexed web pages matching a platform URL pattern. They are not a private Facebook search API, do not include every group, and cannot confirm whether a group accepts posts. The requested result count is a maximum, not a guarantee. DuckDuckGo may rate-limit or change its HTML, in which case search can temporarily fail.
+Search results are publicly indexed web pages or links shared in public community posts, filtered to the requested platform and destination type. They are not private social-network search APIs, do not include every group or profile, and cannot confirm whether a group accepts posts. The requested result count is a maximum, not a guarantee. Public providers may rate-limit or change their pages; the Worker reports provider availability with each search response.
 
 ## Publishing and scheduling
 

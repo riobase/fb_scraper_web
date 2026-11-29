@@ -14,7 +14,7 @@ test("status reports Purili as the public search provider and preserves CORS", a
   assert.equal(r.status, 200);
   assert.equal(r.headers.get("access-control-allow-origin"), "https://riobase.github.io");
   assert.equal(b.search_configured, true);
-  assert.equal(b.search_provider, "Public search indexes (Purili, Google, Bing, Jina, Reddit)");
+  assert.equal(b.search_provider, "Public search indexes (Purili, Google, Bing, Jina, SearXNG, Reddit)");
 });
 
 test("Facebook group search uses Purili and filters unrelated URLs", async () => {
@@ -162,11 +162,56 @@ test("provider HTTP errors are surfaced instead of reported as empty matches", a
   try {
     const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
     const b = await r.json();
-    assert.equal(r.status, 502);
-    assert.match(b.detail, /Purili search returned HTTP 503/);
+    assert.equal(r.status, 503);
+    assert.match(b.detail, /No public search provider is currently reachable/);
+    assert.equal(b.search_sources.available_count, 0);
   } finally { globalThis.fetch = originalFetch; }
 });
 
+
+test("falls back to Google when Purili is unavailable", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li") return new Response("upstream unavailable", { status: 503 });
+    if (parsed.hostname === "www.google.com") {
+      return new Response('<html><a href="https://www.google.com/url?q=https%3A%2F%2Fwww.facebook.com%2Fgroups%2Feducation-hub&sa=U"><h3>Education Hub</h3></a></html>', { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (parsed.hostname === "www.bing.com" || parsed.hostname === "r.jina.ai" || parsed.hostname === "search.jeremyh.xyz" || parsed.hostname === "www.reddit.com" || parsed.hostname === "old.reddit.com" || parsed.hostname === "www.facebook.com") return new Response("blocked", { status: 503 });
+    throw new Error("Unexpected provider " + parsed.hostname);
+  };
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://www.facebook.com/groups/education-hub/");
+    assert.ok(b.search_sources.providers.some((p) => p.provider === "Purili" && p.failed_calls > 0));
+    assert.ok(b.search_sources.providers.some((p) => p.provider === "google" && p.successful_calls > 0));
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("parses SearXNG JSON search results", async () => {
+  let requested;
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li") return json([]);
+    if (parsed.hostname === "search.jeremyh.xyz") {
+      requested = parsed;
+      return new Response(JSON.stringify({ results: [{ title: "Education Hub", url: "https://www.facebook.com/groups/education-hub", content: "Public education group" }] }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (parsed.hostname === "www.google.com" || parsed.hostname === "www.bing.com" || parsed.hostname === "r.jina.ai" || parsed.hostname === "www.reddit.com" || parsed.hostname === "old.reddit.com" || parsed.hostname === "www.facebook.com") return new Response("blocked", { status: 503 });
+    throw new Error("Unexpected provider " + parsed.hostname);
+  };
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(requested.searchParams.get("format"), "json");
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://www.facebook.com/groups/education-hub/");
+    assert.ok(b.search_sources.providers.some((p) => p.provider === "searxng" && p.successful_calls > 0));
+  } finally { globalThis.fetch = originalFetch; }
+});
 
 test("uses a query-based Google fallback when the independent index has no matches", async () => {
   const calls = [];

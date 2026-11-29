@@ -386,7 +386,32 @@ function extractJinaResults(text) {
   return results;
 }
 
+async function fetchSearxSearchPage(query) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const url = new URL("https://search.jeremyh.xyz/search");
+    url.searchParams.set("q", query);
+    url.searchParams.set("format", "json");
+    url.searchParams.set("language", "en");
+    const response = await fetch(url.toString(), {
+      headers: { "accept": "application/json", "accept-language": "en-US,en;q=0.9", "user-agent": "Mozilla/5.0 (compatible; smpost-search-api/1.0)" },
+      signal: controller.signal,
+      cf: { cacheTtl: 0, cacheEverything: false }
+    });
+    if (!response.ok) throw new Error("SearXNG returned HTTP " + response.status);
+    let payload;
+    try { payload = await response.json(); }
+    catch (_) { throw new Error("SearXNG did not return its JSON search format"); }
+    if (!payload || !Array.isArray(payload.results)) throw new Error("SearXNG response did not contain a results array");
+    return payload.results.map(function (item) {
+      return { title: String(item.title || item.url || "").slice(0, 240), url: String(item.url || ""), snippet: String(item.content || item.snippet || "").slice(0, 600) };
+    }).filter(function (item) { return item.title && item.url; });
+  } finally { clearTimeout(timeout); }
+}
+
 async function fetchFallbackSearchPage(provider, query) {
+  if (provider === "searxng") return fetchSearxSearchPage(query);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 7000);
   try {
@@ -434,10 +459,18 @@ async function fetchFallbackSearchPage(provider, query) {
   }
 }
 
-async function fetchRedditDestinationResults(query, platform, targetType, limit) {
+async function fetchRedditDestinationResults(query, platform, targetType, limit, diagnostics) {
+  const labels = {
+    facebook: "Facebook groups", instagram: "Instagram accounts", tiktok: "TikTok creators",
+    telegram: targetType === "channel" ? "Telegram channels" : "Telegram groups",
+    x: targetType === "community" ? "X communities" : "X profiles",
+    linkedin: targetType === "group" ? "LinkedIn groups" : targetType === "profile" ? "LinkedIn profiles" : "LinkedIn company pages",
+    youtube: "YouTube channels", pinterest: targetType === "board" ? "Pinterest boards" : "Pinterest profiles"
+  };
+  const destinationLabel = labels[platform] || (platform + " " + targetType);
   const searches = [
-    { host: "www.reddit.com", q: query + " " + platform + " " + targetType },
-    { host: "old.reddit.com", q: query + " teacher Facebook groups" }
+    { host: "www.reddit.com", q: query + " " + destinationLabel },
+    { host: "old.reddit.com", q: query + " " + destinationLabel + " public community account" }
   ];
   for (const search of searches) {
     const url = new URL("https://" + search.host + "/search.json");
@@ -456,7 +489,10 @@ async function fetchRedditDestinationResults(query, platform, targetType, limit)
         signal: controller.signal,
         cf: { cacheTtl: 300, cacheEverything: true }
       });
-      if (!response.ok) continue;
+      if (!response.ok) {
+        if (Array.isArray(diagnostics)) diagnostics.push({ provider: "Reddit", status: "error", result_count: 0, detail: search.host + " returned HTTP " + response.status });
+        continue;
+      }
       const payload = await response.json();
       const posts = payload && payload.data && Array.isArray(payload.data.children) ? payload.data.children : [];
       const results = [];
@@ -476,11 +512,16 @@ async function fetchRedditDestinationResults(query, platform, targetType, limit)
             url: canonical,
             snippet: body.slice(0, 600)
           });
-          if (results.length >= limit) return results;
+          if (results.length >= limit) {
+            if (Array.isArray(diagnostics)) diagnostics.push({ provider: "Reddit", status: "ok", result_count: results.length });
+            return results;
+          }
         }
       }
+      if (Array.isArray(diagnostics)) diagnostics.push({ provider: "Reddit", status: "ok", result_count: results.length });
       if (results.length) return results;
-    } catch (_) {
+    } catch (error) {
+      if (Array.isArray(diagnostics)) diagnostics.push({ provider: "Reddit", status: "error", result_count: 0, detail: String(error && error.message ? error.message : "Reddit search failed").slice(0, 160) });
       // Try the alternate public Reddit hostname/query below.
     } finally {
       clearTimeout(timeout);
@@ -489,7 +530,7 @@ async function fetchRedditDestinationResults(query, platform, targetType, limit)
   return [];
 }
 
-async function fetchFacebookPublicGroups(query, limit) {
+async function fetchFacebookPublicGroups(query, limit, diagnostics) {
   const url = new URL("https://www.facebook.com/search/groups/");
   url.searchParams.set("q", query);
   const controller = new AbortController();
@@ -505,7 +546,10 @@ async function fetchFacebookPublicGroups(query, limit) {
       redirect: "follow",
       cf: { cacheTtl: 0, cacheEverything: false }
     });
-    if (!response.ok) return [];
+    if (!response.ok) {
+      if (Array.isArray(diagnostics)) diagnostics.push({ provider: "Facebook public search", status: "error", result_count: 0, detail: "Facebook returned HTTP " + response.status });
+      return [];
+    }
     const html = await response.text();
     const results = [];
     const seen = new Set();
@@ -531,26 +575,39 @@ async function fetchFacebookPublicGroups(query, limit) {
       results.push({ title: "Facebook public group", url: canonical, snippet });
       if (results.length >= limit) break;
     }
+    if (Array.isArray(diagnostics)) diagnostics.push({ provider: "Facebook public search", status: "ok", result_count: results.length });
     return results;
-  } catch (_) {
+  } catch (error) {
+    if (Array.isArray(diagnostics)) diagnostics.push({ provider: "Facebook public search", status: "error", result_count: 0, detail: String(error && error.message ? error.message : "Facebook search failed").slice(0, 160) });
     return [];
   } finally {
     clearTimeout(timeout);
   }
 }
 
-async function searchPublicWeb(query, limit, platform, targetType, topicQuery) {
+async function searchPublicWeb(query, limit, platform, targetType, topicQuery, diagnostics, allowFallback) {
   const relevanceQuery = topicQuery || query;
   const sourcePages = [];
   const sourceSeen = new Set();
   const directResults = [];
   const directSeen = new Set();
+  // Bound upstream fetches to prevent large requests exhausting the
+  // Workers per-invocation subrequest budget during broad-query retries.
   const maxPages = limit > 100
-    ? Math.min(30, Math.max(1, Math.ceil(limit / 10) + 2))
-    : Math.min(6, Math.max(1, Math.ceil(limit / 10) + 2));
+    ? Math.min(10, Math.max(1, Math.ceil(limit / 40) + 2))
+    : Math.min(4, Math.max(1, Math.ceil(limit / 25) + 1));
 
   for (let page = 1; page <= maxPages && sourcePages.length < limit; page++) {
-    const payload = await fetchPuriliPage(query, page);
+    let payload;
+    try {
+      payload = await fetchPuriliPage(query, page);
+      if (Array.isArray(diagnostics)) diagnostics.push({ provider: "Purili", status: "ok", result_count: payload.results.length });
+    } catch (error) {
+      if (Array.isArray(diagnostics)) diagnostics.push({ provider: "Purili", status: "error", result_count: 0, detail: String(error && error.message ? error.message : "Purili search failed").slice(0, 160) });
+      // Purili is one provider, not a hard dependency. Continue to other
+      // indexes when it is unavailable rather than aborting discovery.
+      break;
+    }
     for (const item of payload.results) {
       const sourceUrl = String(item && item.url || "").trim();
       if (!sourceUrl || sourceSeen.has(sourceUrl)) continue;
@@ -582,7 +639,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery) {
   // Social profiles and groups are often linked from indexed directories and
   // creator roundups rather than indexed as standalone pages. Read those
   // already-indexed pages and extract only canonical links on the requested platform.
-  const contextLimit = Math.min(9, Math.max(4, Math.ceil(limit / 35)));
+  const contextLimit = Math.min(4, Math.max(2, Math.ceil(limit / 75)));
   const sourceBatch = sourcePages.slice(0, contextLimit);
   const htmlPages = await Promise.all(sourceBatch.map(async function (source) {
     return { source, html: await fetchPublicDirectoryHtml(source.url) };
@@ -625,41 +682,42 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery) {
       if (directResults.length >= limit) return directResults.slice(0, limit);
     }
   }
-  if (directResults.length < limit && limit <= 100) {
-    for (const provider of (platform === "facebook" ? ["google", "bing", "jina", "jina-bing", "jina-yahoo"] : ["google", "bing", "jina"])) {
-      let pageResults = [];
+  if (allowFallback !== false && directResults.length < limit) {
+    // Query independent providers concurrently instead of waiting through a
+    // long serial chain of sources that may each be rate-limited.
+    const providers = ["google", "bing", "jina-google", "jina-brave", "searxng"];
+    const fallbackBatches = await Promise.all(providers.map(async function (provider) {
       try {
-        pageResults = await fetchFallbackSearchPage(provider, query);
-      } catch (_) {
-        continue;
+        const pageResults = await fetchFallbackSearchPage(provider, query);
+        if (Array.isArray(diagnostics)) diagnostics.push({ provider: provider, status: "ok", result_count: pageResults.length });
+        return pageResults;
+      } catch (error) {
+        if (Array.isArray(diagnostics)) diagnostics.push({ provider: provider, status: "error", result_count: 0, detail: String(error && error.message ? error.message : "Search request failed").slice(0, 160) });
+        return [];
       }
+    }));
+    for (const pageResults of fallbackBatches) {
       for (const item of pageResults) {
         const canonical = allowedDestinationUrl(item.url, platform, targetType);
         if (!canonical || !topicMatches(relevanceQuery, item.title, item.snippet) || directSeen.has(canonical)) continue;
         directSeen.add(canonical);
-        directResults.push({
-          title: String(item.title || canonical).slice(0, 240),
-          url: canonical,
-          snippet: String(item.snippet || "").slice(0, 600)
-        });
+        directResults.push({ title: String(item.title || canonical).slice(0, 240), url: canonical, snippet: String(item.snippet || "").slice(0, 600) });
         if (directResults.length >= limit) break;
       }
       if (directResults.length >= limit) break;
     }
   }
-  if (directResults.length < limit && platform === "facebook" && limit <= 100) {
-    try {
-      const redditResults = await fetchRedditDestinationResults(relevanceQuery, platform, targetType, limit - directResults.length);
-      for (const item of redditResults) {
-        if (directSeen.has(item.url)) continue;
-        directSeen.add(item.url);
-        directResults.push(item);
-        if (directResults.length >= limit) break;
-      }
-    } catch (_) {}
+  if (allowFallback !== false && directResults.length < limit) {
+    const redditResults = await fetchRedditDestinationResults(relevanceQuery, platform, targetType, limit - directResults.length, diagnostics);
+    for (const item of redditResults) {
+      if (directSeen.has(item.url)) continue;
+      directSeen.add(item.url);
+      directResults.push(item);
+      if (directResults.length >= limit) break;
+    }
   }
-  if (directResults.length < limit && platform === "facebook" && limit <= 100) {
-    const facebookResults = await fetchFacebookPublicGroups(relevanceQuery, limit - directResults.length);
+  if (allowFallback !== false && directResults.length < limit && platform === "facebook") {
+    const facebookResults = await fetchFacebookPublicGroups(relevanceQuery, limit - directResults.length, diagnostics);
     for (const item of facebookResults) {
       if (directSeen.has(item.url)) continue;
       directSeen.add(item.url);
@@ -668,6 +726,27 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery) {
     }
   }
   return directResults.slice(0, limit);
+}
+
+function summarizeSearchSources(attempts) {
+  const providers = new Map();
+  for (const attempt of (Array.isArray(attempts) ? attempts : [])) {
+    const current = providers.get(attempt.provider) || { provider: attempt.provider, successful_calls: 0, failed_calls: 0, raw_results: 0, last_error: "" };
+    if (attempt.status === "ok") {
+      current.successful_calls += 1;
+      current.raw_results += Number(attempt.result_count || 0);
+    } else {
+      current.failed_calls += 1;
+      current.last_error = String(attempt.detail || "Provider request failed").slice(0, 160);
+    }
+    providers.set(attempt.provider, current);
+  }
+  const summary = Array.from(providers.values());
+  return {
+    available_count: summary.filter(function (item) { return item.successful_calls > 0; }).length,
+    failed_count: summary.filter(function (item) { return item.failed_calls > 0 && item.successful_calls === 0; }).length,
+    providers: summary
+  };
 }
 
 export default {
@@ -691,7 +770,7 @@ export default {
         ok: true,
         service: "smpost-search-api",
         search_configured: true,
-        search_provider: "Public search indexes (Purili, Google, Bing, Jina, Reddit)"
+        search_provider: "Public search indexes (Purili, Google, Bing, Jina, SearXNG, Reddit)"
       };
       // Optional live probe used by deployment validation; normal status checks stay cheap.
       if (url.searchParams.get("probe") === "1") {
@@ -785,12 +864,13 @@ export default {
         return results;
       };
 
-      let rawResults = await searchPublicWeb(searchQuery, candidateLimit, platform, targetType, query);
+      const providerAttempts = [];
+      let rawResults = await searchPublicWeb(searchQuery, candidateLimit, platform, targetType, query, providerAttempts, false);
       let results = collect(rawResults);
       let locationRelaxed = false;
       if (!results.length && location) {
         const broaderQuery = (scope + " " + query).trim();
-        rawResults = await searchPublicWeb(broaderQuery, candidateLimit, platform, targetType, query);
+        rawResults = await searchPublicWeb(broaderQuery, candidateLimit, platform, targetType, query, providerAttempts, false);
         results = collect(rawResults);
         locationRelaxed = results.length > 0;
       }
@@ -808,20 +888,23 @@ export default {
         };
         const hint = hints[platform + ":" + targetType] || "";
         const naturalQuery = (query + " " + hint + (location && !locationRelaxed ? " " + location : "")).trim();
-        rawResults = await searchPublicWeb(naturalQuery, candidateLimit, platform, targetType, query);
+        rawResults = await searchPublicWeb(naturalQuery, candidateLimit, platform, targetType, query, providerAttempts, requestedLimit > 20 && !location);
         results = collect(rawResults);
         if (results.length < requestedLimit && requestedLimit <= 20) {
+          // Add destination language without forcing an unrelated education/
+          // teacher topic into searches for fitness, travel, music, and more.
           const expandedHints = {
-            "facebook:group": "Facebook groups for teachers educators to join",
-            "instagram:profile": "Instagram teacher educator accounts to follow",
-            "tiktok:profile": "TikTok teacher educator accounts to follow",
-            "telegram:group": "Telegram education study teacher group invite links",
-            "telegram:channel": "Telegram channel invite links"
+            "facebook:group": "Facebook groups communities to join",
+            "facebook:page": "Facebook pages",
+            "instagram:profile": "Instagram accounts profiles creators",
+            "tiktok:profile": "TikTok creators profiles",
+            "telegram:group": "Telegram public groups invite links",
+            "telegram:channel": "Telegram public channels"
           };
           const expandedQuery = (query + " " + (expandedHints[platform + ":" + targetType] || hint) +
             (location && !locationRelaxed ? " " + location : "")).trim();
           if (expandedQuery !== naturalQuery) {
-            const expandedResults = collect(await searchPublicWeb(expandedQuery, candidateLimit, platform, targetType, query));
+            const expandedResults = collect(await searchPublicWeb(expandedQuery, candidateLimit, platform, targetType, query, providerAttempts, !location && requestedLimit <= 20));
             const known = new Set(results.map(function (item) { return item.url; }));
             for (const item of expandedResults) {
               if (!known.has(item.url)) { results.push(item); known.add(item.url); }
@@ -830,12 +913,21 @@ export default {
           }
         }
         if (!results.length && location) {
-          rawResults = await searchPublicWeb((query + " " + hint).trim(), candidateLimit, platform, targetType, query);
+          rawResults = await searchPublicWeb((query + " " + hint).trim(), candidateLimit, platform, targetType, query, providerAttempts, true);
           results = collect(rawResults);
           locationRelaxed = results.length > 0;
         }
       }
 
+      const searchSources = summarizeSearchSources(providerAttempts);
+      if (!results.length && searchSources.available_count === 0) {
+        return responseJson({
+          error: "No public search provider is currently reachable. Please retry shortly.",
+          detail: "All attempted public indexes failed or timed out. This is a provider outage, not a confirmed no-match result.",
+          query: query, platform: platform, type: targetType,
+          search_sources: searchSources
+        }, 503, origin);
+      }
       return responseJson({
         results: results,
         requested: requestedLimit,
@@ -845,7 +937,8 @@ export default {
         location_relaxed: locationRelaxed,
         platform: platform,
         type: targetType,
-        source: "Purili public search API"
+        source: searchSources.providers.filter(function (item) { return item.successful_calls > 0; }).map(function (item) { return item.provider; }).join(", "),
+        search_sources: searchSources
       }, 200, origin);
     } catch (error) {
       return responseJson({

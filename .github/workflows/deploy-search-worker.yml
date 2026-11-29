@@ -65,7 +65,7 @@ jobs:
             { platform: "tiktok", type: "profile", q: "education" },
             { platform: "telegram", type: "group", q: "education" }
           ];
-          const lines = ["## Live social destination search: education", "", "| Destination | HTTP | Real destinations returned |", "|---|---:|---:|"];
+          const lines = ["## Live social destination search: education", "", "| Destination | HTTP | Real destinations returned | Unavailable providers |", "|---|---:|---:|---|"];
           for (const target of targets) {
             const params = new URLSearchParams({
               q: target.q || "education", platform: target.platform, type: target.type, limit: "20"
@@ -83,15 +83,20 @@ jobs:
                 status: response.status,
                 returned: payload.returned ?? results.length,
                 error: payload.detail || payload.error || null,
+                search_sources: payload.search_sources || null,
                 results: results.slice(0, 20).map(item => ({
                   title: item.title, url: item.url, snippet: item.snippet
                 }))
               }));
-              lines.push("| " + target.platform + " " + target.type + " (" + (target.q || "education") + ") | " + response.status + " | " +
-                (payload.returned ?? results.length) + " |");
+              const sourceFailures = payload.search_sources?.providers
+                ?.filter(source => source.failed_calls > 0 && source.successful_calls === 0)
+                .map(source => source.provider) || [];
+              lines.push("| " + target.platform + " " + target.type + " (" + (target.q || "education") + ") | " +
+                response.status + " | " + (payload.returned ?? results.length) +
+                " | " + (sourceFailures.join(", ") || "—") + " |");
             } catch (error) {
               console.log(JSON.stringify({ destination: target.platform + ":" + target.type, error: String(error) }));
-              lines.push("| " + target.platform + " " + target.type + " (" + (target.q || "education") + ") | failed | failed |");
+              lines.push("| " + target.platform + " " + target.type + " (" + (target.q || "education") + ") | failed | failed | — |");
             } finally {
               clearTimeout(timeout);
             }
