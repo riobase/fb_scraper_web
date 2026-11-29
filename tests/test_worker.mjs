@@ -170,6 +170,54 @@ test("provider HTTP errors are surfaced instead of reported as empty matches", a
 });
 
 
+test("extracts Facebook group links from a topical directory returned by Bing", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li") return json([]);
+    if (parsed.hostname === "www.google.com" || parsed.hostname === "r.jina.ai") return new Response("blocked", { status: 429 });
+    if (parsed.hostname === "www.bing.com") {
+      return new Response('<ol><li class="b_algo"><h2><a href="https://teachwithict.com/facebook-groups.html">Education Facebook groups</a></h2><p>Useful education communities and groups for teachers</p></li></ol>', { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (parsed.hostname === "teachwithict.com") {
+      return new Response('<html><a href="https://www.facebook.com/groups/ict.computing/">ICT Computing Teachers</a></html>', { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (parsed.hostname === "search.jeremyh.xyz" || parsed.hostname === "shrt.win" || parsed.hostname === "searx.ononoki.org") return new Response("blocked", { status: 503 });
+    if (parsed.hostname === "www.reddit.com" || parsed.hostname === "old.reddit.com" || parsed.hostname === "www.facebook.com") return new Response("blocked", { status: 503 });
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://www.facebook.com/groups/ict.computing/");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("extracts Telegram group links from a topical directory returned by Bing", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li") return json([]);
+    if (parsed.hostname === "www.google.com" || parsed.hostname === "r.jina.ai") return new Response("blocked", { status: 429 });
+    if (parsed.hostname === "www.bing.com") {
+      return new Response('<ol><li class="b_algo"><h2><a href="https://www.telegram-groups.com/education-telegram-groups/">Education Telegram groups</a></h2><p>Public education Telegram groups</p></li></ol>', { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (parsed.hostname === "www.telegram-groups.com") {
+      return new Response('<html><a href="https://t.me/educationstudygroup">Education Study Group</a></html>', { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (parsed.hostname === "search.jeremyh.xyz" || parsed.hostname === "shrt.win" || parsed.hostname === "searx.ononoki.org") return new Response("blocked", { status: 503 });
+    if (parsed.hostname === "www.reddit.com" || parsed.hostname === "old.reddit.com") return new Response("blocked", { status: 503 });
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=telegram&type=group&limit=10", origin));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://t.me/educationstudygroup");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("keeps platform-scoped results when the topic is absent from the snippet", async () => {
   globalThis.fetch = async (url) => {
     const parsed = new URL(url);

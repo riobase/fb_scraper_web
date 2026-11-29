@@ -296,7 +296,19 @@ async function fetchPuriliContext(sourceUrl) {
   }
 }
 
+function safePublicDirectoryUrl(value) {
+  let parsed;
+  try { parsed = new URL(String(value || "")); } catch (_) { return ""; }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (parsed.protocol !== "https:" || !host || parsed.username || parsed.password) return "";
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
+      host.endsWith(".internal") || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(":")) return "";
+  return parsed.href;
+}
+
 async function fetchPublicDirectoryHtml(sourceUrl) {
+  sourceUrl = safePublicDirectoryUrl(sourceUrl);
+  if (!sourceUrl) return "";
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 9000);
   try {
@@ -685,7 +697,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
 
     for (const rawUrl of candidates) {
       const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
-      if (!canonical || !topicMatches(relevanceQuery, entry.source.title, entry.source.description) || directSeen.has(canonical)) continue;
+      if (!canonical || !(isPlatformScopedQuery(query) || topicMatches(relevanceQuery, entry.source.title, entry.source.description)) || directSeen.has(canonical)) continue;
       directSeen.add(canonical);
       directResults.push({
         title: entry.source.title + " — " + new URL(canonical).pathname.replace(/\/+$/, ""),
@@ -696,8 +708,9 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     }
   }
   if (allowFallback !== false && directResults.length < limit) {
-    // Query independent providers concurrently instead of waiting through a
-    // long serial chain of sources that may each be rate-limited.
+    // Public search engines often return directory/article pages rather than
+    // the social destination URL itself. Inspect a small number of relevant
+    // pages and extract only links matching the requested network and type.
     const providers = ["google", "bing", "jina-google", "jina-brave", "searxng"];
     const fallbackBatches = await Promise.all(providers.map(async function (provider) {
       try {
@@ -709,12 +722,54 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
         return [];
       }
     }));
+    const fallbackDirectoryPages = [];
+    const fallbackDirectorySeen = new Set();
     for (const pageResults of fallbackBatches) {
       for (const item of pageResults) {
         const canonical = allowedDestinationUrl(item.url, platform, targetType);
-        if (!canonical || !topicMatches(relevanceQuery, item.title, item.snippet) || directSeen.has(canonical)) continue;
+        if (canonical && (isPlatformScopedQuery(query) || topicMatches(relevanceQuery, item.title, item.snippet)) && !directSeen.has(canonical)) {
+          directSeen.add(canonical);
+          directResults.push({ title: String(item.title || canonical).slice(0, 240), url: canonical, snippet: String(item.snippet || "").slice(0, 600) });
+        } else if (!canonical && topicMatches(relevanceQuery, item.title, item.snippet)) {
+          const sourceUrl = safePublicDirectoryUrl(item.url);
+          if (sourceUrl && !fallbackDirectorySeen.has(sourceUrl)) {
+            fallbackDirectorySeen.add(sourceUrl);
+            fallbackDirectoryPages.push({
+              url: sourceUrl,
+              title: String(item.title || sourceUrl).slice(0, 240),
+              description: String(item.snippet || "").slice(0, 600)
+            });
+          }
+        }
+        if (directResults.length >= limit) break;
+      }
+      if (directResults.length >= limit) break;
+    }
+
+    // Fetch the strongest matching directory pages concurrently; never add
+    // the directory itself as a destination, only its validated social links.
+    const directoryLimit = Math.min(3, Math.max(1, Math.ceil(limit / 75)));
+    const directoryHtml = await Promise.all(fallbackDirectoryPages.slice(0, directoryLimit).map(async function (source) {
+      return { source, html: await fetchPublicDirectoryHtml(source.url) };
+    }));
+    for (const entry of directoryHtml) {
+      if (!entry.html) continue;
+      const candidates = [];
+      for (const match of entry.html.matchAll(/\bhref\s*=\s*(["'])(.*?)\1/gi)) {
+        const href = decodeEntities(match[2] || "").trim();
+        if (!href || /^(?:javascript:|mailto:|tel:|#)/i.test(href)) continue;
+        try { candidates.push(new URL(href, entry.source.url).href); } catch (_) {}
+      }
+      candidates.push(...extractDestinationLinks(entry.html));
+      for (const rawUrl of candidates) {
+        const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
+        if (!canonical || directSeen.has(canonical)) continue;
         directSeen.add(canonical);
-        directResults.push({ title: String(item.title || canonical).slice(0, 240), url: canonical, snippet: String(item.snippet || "").slice(0, 600) });
+        directResults.push({
+          title: entry.source.title + " — " + new URL(canonical).pathname.replace(/\/+$/, ""),
+          url: canonical,
+          snippet: entry.source.description || ("Found on public directory: " + entry.source.title)
+        });
         if (directResults.length >= limit) break;
       }
       if (directResults.length >= limit) break;
