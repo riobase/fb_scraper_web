@@ -438,6 +438,43 @@ async function fetchSearxSearchPage(query) {
   throw new Error("All public SearXNG instances failed: " + failures.join("; ").slice(0, 180));
 }
 
+async function fetchBraveSearch(query, limit, apiKey) {
+  const url = new URL("https://api.search.brave.com/res/v1/web/search");
+  url.searchParams.set("q", query);
+  url.searchParams.set("count", String(Math.min(20, Math.max(1, limit))));
+  url.searchParams.set("safesearch", "moderate");
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 9000);
+  try {
+    const response = await fetch(url.toString(), {
+      headers: {
+        "accept": "application/json",
+        "X-Subscription-Token": apiKey,
+        "user-agent": "smpost-search-api/1.0"
+      },
+      signal: controller.signal,
+      cf: { cacheTtl: 0, cacheEverything: false }
+    });
+    if (!response.ok) {
+      throw new Error("Brave Search API returned HTTP " + response.status);
+    }
+    let payload;
+    try { payload = await response.json(); }
+    catch (_) { throw new Error("Brave Search API returned invalid JSON"); }
+    const results = payload && payload.web && Array.isArray(payload.web.results)
+      ? payload.web.results : [];
+    return results.map(function (item) {
+      return {
+        title: String(item.title || item.url || "").slice(0, 240),
+        url: String(item.url || ""),
+        snippet: String(item.description || "").slice(0, 600)
+      };
+    }).filter(function (item) { return item.title && item.url; });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function fetchFallbackSearchPage(provider, query) {
   if (provider === "searxng") return fetchSearxSearchPage(query);
   const controller = new AbortController();
@@ -613,12 +650,50 @@ async function fetchFacebookPublicGroups(query, limit, diagnostics) {
   }
 }
 
-async function searchPublicWeb(query, limit, platform, targetType, topicQuery, diagnostics, allowFallback) {
+async function searchPublicWeb(query, limit, platform, targetType, topicQuery, diagnostics, allowFallback, env) {
   const relevanceQuery = topicQuery || query;
   const sourcePages = [];
   const sourceSeen = new Set();
   const directResults = [];
   const directSeen = new Set();
+  // Prefer a supported search API over scraping SERP HTML. The key is a
+  // Cloudflare Worker secret (BRAVE_API_KEY), never a browser or repository value.
+  if (env && env.BRAVE_API_KEY) {
+    try {
+      const braveResults = await fetchBraveSearch(query, limit, env.BRAVE_API_KEY);
+      if (Array.isArray(diagnostics)) diagnostics.push({
+        provider: "Brave Search API", status: "ok", result_count: braveResults.length,
+        samples: braveResults.slice(0, 5).map(function (item) {
+          return { title: item.title, url: item.url, snippet: item.snippet };
+        })
+      });
+      for (const item of braveResults) {
+        const sourceUrl = String(item.url || "").trim();
+        const canonical = allowedDestinationUrl(sourceUrl, platform, targetType);
+        if (canonical && (isPlatformScopedQuery(query) || topicMatches(relevanceQuery, item.title, item.snippet)) && !directSeen.has(canonical)) {
+          directSeen.add(canonical);
+          directResults.push({ title: item.title, url: canonical, snippet: item.snippet });
+        } else if (!canonical) {
+          const safeUrl = safePublicDirectoryUrl(sourceUrl);
+          if (safeUrl && !sourceSeen.has(safeUrl) && topicMatches(relevanceQuery, item.title, item.snippet)) {
+            sourceSeen.add(safeUrl);
+            sourcePages.push({ url: safeUrl, title: item.title, description: item.snippet });
+          }
+        }
+      }
+      if (directResults.length >= limit) return directResults.slice(0, limit);
+    } catch (error) {
+      if (Array.isArray(diagnostics)) diagnostics.push({
+        provider: "Brave Search API", status: "error", result_count: 0,
+        detail: String(error && error.message ? error.message : "Brave Search failed").slice(0, 160)
+      });
+    }
+  } else if (Array.isArray(diagnostics)) {
+    diagnostics.push({
+      provider: "Brave Search API", status: "skipped", result_count: 0,
+      detail: "BRAVE_API_KEY is not configured in Cloudflare Worker secrets"
+    });
+  }
   // Bound upstream fetches to prevent large requests exhausting the
   // Workers per-invocation subrequest budget during broad-query retries.
   const maxPages = limit > 100
@@ -846,7 +921,7 @@ function summarizeSearchSources(attempts) {
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const origin = request.headers.get("Origin") || "";
     const url = new URL(request.url);
 
@@ -866,7 +941,8 @@ export default {
         ok: true,
         service: "smpost-search-api",
         search_configured: true,
-        search_provider: "Public search indexes (Purili, Google, Bing, Jina, SearXNG, Reddit)"
+        brave_api_configured: !!(env && env.BRAVE_API_KEY),
+        search_provider: "Brave Search API (optional), Purili, Bing, Jina, SearXNG, Reddit"
       };
       // Optional live probe used by deployment validation; normal status checks stay cheap.
       if (url.searchParams.get("probe") === "1") {
@@ -884,7 +960,7 @@ export default {
           };
           const hint = probeHints[probePlatform + ":" + probeType] || "";
           const rawQuery = String(url.searchParams.get("raw_query") || (probeQuery + " " + hint).trim()).trim().slice(0, 180);
-          const rawProbeResults = await searchPublicWeb(rawQuery, 10, "other", "other");
+          const rawProbeResults = await searchPublicWeb(rawQuery, 10, "other", "other", probeQuery, [], true, env);
           const acceptedProbeResults = rawProbeResults.map(function (item) {
             const acceptedUrl = allowedDestinationUrl(item.url, probePlatform, probeType);
             return {
@@ -961,12 +1037,12 @@ export default {
       };
 
       const providerAttempts = [];
-      let rawResults = await searchPublicWeb(searchQuery, candidateLimit, platform, targetType, query, providerAttempts, false);
+      let rawResults = await searchPublicWeb(searchQuery, candidateLimit, platform, targetType, query, providerAttempts, false, env);
       let results = collect(rawResults);
       let locationRelaxed = false;
       if (!results.length && location) {
         const broaderQuery = (scope + " " + query).trim();
-        rawResults = await searchPublicWeb(broaderQuery, candidateLimit, platform, targetType, query, providerAttempts, false);
+        rawResults = await searchPublicWeb(broaderQuery, candidateLimit, platform, targetType, query, providerAttempts, false, env);
         results = collect(rawResults);
         locationRelaxed = results.length > 0;
       }
@@ -984,7 +1060,7 @@ export default {
         };
         const hint = hints[platform + ":" + targetType] || "";
         const naturalQuery = (query + " " + hint + (location && !locationRelaxed ? " " + location : "")).trim();
-        rawResults = await searchPublicWeb(naturalQuery, candidateLimit, platform, targetType, query, providerAttempts, requestedLimit > 20 && !location);
+        rawResults = await searchPublicWeb(naturalQuery, candidateLimit, platform, targetType, query, providerAttempts, requestedLimit > 20 && !location, env);
         results = collect(rawResults);
         if (results.length < requestedLimit && requestedLimit <= 20) {
           // Add destination language without forcing an unrelated education/
@@ -1000,7 +1076,7 @@ export default {
           const expandedQuery = (query + " " + (expandedHints[platform + ":" + targetType] || hint) +
             (location && !locationRelaxed ? " " + location : "")).trim();
           if (expandedQuery !== naturalQuery) {
-            const expandedResults = collect(await searchPublicWeb(expandedQuery, candidateLimit, platform, targetType, query, providerAttempts, !location && requestedLimit <= 20));
+            const expandedResults = collect(await searchPublicWeb(expandedQuery, candidateLimit, platform, targetType, query, providerAttempts, !location && requestedLimit <= 20, env));
             const known = new Set(results.map(function (item) { return item.url; }));
             for (const item of expandedResults) {
               if (!known.has(item.url)) { results.push(item); known.add(item.url); }
@@ -1009,7 +1085,7 @@ export default {
           }
         }
         if (!results.length && location) {
-          rawResults = await searchPublicWeb((query + " " + hint).trim(), candidateLimit, platform, targetType, query, providerAttempts, true);
+          rawResults = await searchPublicWeb((query + " " + hint).trim(), candidateLimit, platform, targetType, query, providerAttempts, true, env);
           results = collect(rawResults);
           locationRelaxed = results.length > 0;
         }
