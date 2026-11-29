@@ -481,3 +481,54 @@ test("extracts social links from a page returned by a platform-scoped index quer
     assert.equal(payload.results[0].url, "https://www.facebook.com/groups/open-education-community/");
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test("uses the official Brave Search API when a Worker secret is configured", async () => {
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    const parsed = new URL(url);
+    calls.push({ url: parsed, options });
+    if (parsed.hostname === "api.search.brave.com") {
+      assert.equal(options.headers["X-Subscription-Token"], "test-brave-key");
+      assert.match(parsed.searchParams.get("q"), /site:facebook\.com\/groups education/);
+      return new Response(JSON.stringify({
+        web: { results: [
+          { title: "Education community", url: "https://www.facebook.com/groups/education-community", description: "A public group for education." }
+        ]}
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (parsed.hostname === "puri.li") return json([]);
+    return new Response("", { status: 400 });
+  };
+  try {
+    const response = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=1",
+      origin
+    ), { BRAVE_API_KEY: "test-brave-key" });
+    const payload = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(payload.returned, 1);
+    assert.equal(payload.results[0].url, "https://www.facebook.com/groups/education-community/");
+    assert.ok(calls.some(call => call.url.hostname === "api.search.brave.com"));
+    assert.equal(payload.search_sources.providers[0].provider, "Brave Search API");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("reports when Brave Search API secret is not configured", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li") return json([]);
+    if (parsed.hostname === "www.facebook.com") return new Response("", { status: 400 });
+    return new Response("", { status: 200, headers: { "content-type": "text/html" } });
+  };
+  try {
+    const response = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=1",
+      origin
+    ));
+    const payload = await response.json();
+    const brave = payload.search_sources.providers.find(item => item.provider === "Brave Search API");
+    assert.equal(brave.successful_calls, 0);
+    assert.match(brave.last_error, /not configured/i);
+  } finally { globalThis.fetch = originalFetch; }
+});
