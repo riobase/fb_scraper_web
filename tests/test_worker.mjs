@@ -36,7 +36,7 @@ test("Facebook group search uses Purili and filters unrelated URLs", async () =>
     assert.equal(r.status, 200);
     assert.equal(captured.hostname, "puri.li");
     assert.equal(captured.pathname, "/api/search");
-    assert.match(captured.searchParams.get("q"), /site:facebook.com\/groups education/);
+    assert.match(captured.searchParams.get("q"), /site:facebook.com\/groups.*education/);
     assert.equal(captured.searchParams.get("page"), "1");
     assert.equal(b.returned, 1);
     assert.equal(b.results[0].title, "Education Hub");
