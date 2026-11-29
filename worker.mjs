@@ -99,6 +99,13 @@ function unwrapSearchUrl(value) {
   }
 }
 
+function topicSearchExpansion(query) {
+  // Search the user's exact topic first, then broaden education searches only
+  // when the exact pass returns fewer destinations than requested.
+  if (!/\beducation\b/i.test(String(query || ""))) return "";
+  return String(query).replace(/\beducation\b/i, "(education OR learn OR learning OR school OR schools OR teacher OR teaching OR tech OR technology)");
+}
+
 function topicTerms(query) {
   const generic = new Set([
     "facebook","instagram","tiktok","telegram","twitter","linkedin","youtube","pinterest","x",
@@ -130,7 +137,7 @@ function topicMatches(query, title, description) {
     if (text.includes(term)) return true;
     // Stems and closely related terms keep topic matching useful across wording.
     if (term.length >= 7 && text.includes(term.slice(0, 5))) return true;
-    if (term === "education") return /educat|teacher|school|classroom|learning|academic|teach/i.test(text);
+    if (term === "education") return /educat|teacher|school|classroom|learn|academic|teach|\btech\b|technology/i.test(text);
     return false;
   };
   const titleMatches = terms.filter(function (term) { return matchesTerm(titleText, term); }).length;
@@ -1107,6 +1114,24 @@ export default {
       let rawResults = await searchPublicWeb(searchQuery, candidateLimit, platform, targetType, query, providerAttempts, false, env);
       let results = collect(rawResults);
       let locationRelaxed = false;
+
+      // Keep exact-topic results first. If the requested count is not met,
+      // run one related-term search with the same platform and location scope.
+      const expandedTopic = topicSearchExpansion(query);
+      if (expandedTopic && results.length < requestedLimit) {
+        const expandedSearchQuery = (scope + " " + expandedTopic + (location ? " " + location : "")).trim();
+        const expandedTopicResults = collect(await searchPublicWeb(
+          expandedSearchQuery, candidateLimit, platform, targetType, query, providerAttempts, false, env
+        ));
+        const knownTopicUrls = new Set(results.map(function (item) { return item.url; }));
+        for (const item of expandedTopicResults) {
+          if (!knownTopicUrls.has(item.url)) {
+            results.push(item);
+            knownTopicUrls.add(item.url);
+          }
+          if (results.length >= requestedLimit) break;
+        }
+      }
       if (!results.length && location) {
         const broaderQuery = (scope + " " + query).trim();
         rawResults = await searchPublicWeb(broaderQuery, candidateLimit, platform, targetType, query, providerAttempts, false, env);
