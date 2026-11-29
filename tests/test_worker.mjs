@@ -335,8 +335,11 @@ test("uses the scoped Bing fallback when the independent index has no matches", 
     const b = await r.json();
     assert.equal(r.status, 200);
     assert.ok(calls.includes("www.bing.com"));
-    assert.equal(b.returned, 1);
-    assert.equal(b.results[0].url, "https://www.facebook.com/groups/teacher-network/");
+    assert.equal(b.returned, 2);
+    assert.deepEqual(b.results.map((item) => item.url).sort(), [
+      "https://www.facebook.com/groups/education-hub/",
+      "https://www.facebook.com/groups/teacher-network/"
+    ]);
   } finally { globalThis.fetch = originalFetch; }
 });
 
