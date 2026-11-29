@@ -708,6 +708,6 @@ test("extracts social icon links using their own directory card context", async 
     const b = await r.json();
     assert.equal(r.status, 200);
     assert.equal(b.returned, 1);
-    assert.equal(b.results[0].url, "https://www.instagram.com/educommunity");
+    assert.equal(b.results[0].url, "https://www.instagram.com/educommunity/");
   } finally { globalThis.fetch = originalFetch; }
 });
