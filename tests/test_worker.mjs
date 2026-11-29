@@ -532,3 +532,32 @@ test("reports when Brave Search API secret is not configured", async () => {
     assert.match(brave.last_error, /not configured/i);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test("uses Bing's structured RSS feed for a platform-scoped destination search", async () => {
+  const requested = [];
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    requested.push(parsed);
+    if (parsed.hostname === "puri.li" && parsed.pathname === "/api/search") return json([]);
+    if (parsed.hostname === "www.bing.com" && parsed.pathname === "/search" && parsed.searchParams.get("format") === "rss") {
+      assert.match(parsed.searchParams.get("q"), /site:facebook\.com\/groups education/);
+      return new Response(
+        '<rss version="2.0"><channel><item><title>Education Community</title><link>https://www.facebook.com/groups/education-community</link><description>Public education group</description></item></channel></rss>',
+        { status: 200, headers: { "content-type": "application/rss+xml" } }
+      );
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const response = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10",
+      origin
+    ));
+    const payload = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(payload.returned, 1);
+    assert.equal(payload.results[0].url, "https://www.facebook.com/groups/education-community/");
+    assert.ok(requested.some((url) => url.hostname === "www.bing.com" && url.searchParams.get("format") === "rss"));
+  } finally { globalThis.fetch = originalFetch; }
+});
