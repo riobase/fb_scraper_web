@@ -36,7 +36,7 @@ test("Facebook group search uses Purili and filters unrelated URLs", async () =>
     assert.equal(r.status, 200);
     assert.equal(captured.hostname, "puri.li");
     assert.equal(captured.pathname, "/api/search");
-    assert.match(captured.searchParams.get("q"), /site:facebook.com\/groups education/);
+    assert.match(captured.searchParams.get("q"), /site:facebook\.com\/groups \(education OR learn OR learning OR school OR schools OR teacher OR teaching OR tech OR technology\)/);
     assert.equal(captured.searchParams.get("page"), "1");
     assert.equal(b.returned, 1);
     assert.equal(b.results[0].title, "Education Hub");
@@ -60,7 +60,9 @@ test("search paginates through Purili when hasNext is true", async () => {
     const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=tiktok&type=profile&limit=10", origin));
     const b = await r.json();
     assert.equal(r.status, 200);
-    assert.deepEqual(pages, [1, 2]);
+    // Exact-topic search paginates first; the related-topic pass then
+    // independently paginates the expanded query.
+    assert.deepEqual(pages, [1, 2, 1, 2]);
     assert.equal(b.returned, 1);
     assert.equal(b.results[0].url, "https://www.tiktok.com/@educator");
   } finally { globalThis.fetch = originalFetch; }
@@ -310,7 +312,7 @@ test("parses SearXNG JSON search results", async () => {
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test("uses a query-based Google fallback when the independent index has no matches", async () => {
+test("uses the scoped Bing fallback when the independent index has no matches", async () => {
   const calls = [];
   globalThis.fetch = async (url) => {
     const parsed = new URL(url);
@@ -332,9 +334,9 @@ test("uses a query-based Google fallback when the independent index has no match
     const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
     const b = await r.json();
     assert.equal(r.status, 200);
-    assert.ok(calls.includes("www.google.com"));
-    assert.equal(b.returned, 2);
-    assert.equal(b.results[0].url, "https://www.facebook.com/groups/education-hub/");
+    assert.ok(calls.includes("www.bing.com"));
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://www.facebook.com/groups/teacher-network/");
   } finally { globalThis.fetch = originalFetch; }
 });
 
