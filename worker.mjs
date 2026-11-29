@@ -146,6 +146,34 @@ function topicMatches(query, title, description) {
   return titleMatches >= required || (titleMatches > 0 && titleMatches + descriptionMatches >= required);
 }
 
+// Relevance is a ranking signal, not a hard eligibility filter. Public search
+// engines may return semantically relevant profiles whose display name or
+// snippet does not repeat the user's exact words.
+function topicRelevanceScore(query, title, description) {
+  const phrase = String(query || "").trim().toLowerCase();
+  const titleText = String(title || "").toLowerCase();
+  const descriptionText = String(description || "").toLowerCase();
+  let score = 0;
+  if (phrase && titleText.includes(phrase)) score += 100;
+  else if (phrase && descriptionText.includes(phrase)) score += 45;
+  const terms = topicTerms(query);
+  for (const term of terms) {
+    if (titleText.includes(term)) score += 18;
+    else if (descriptionText.includes(term)) score += 6;
+  }
+  if (topicMatches(query, title, description)) score += 10;
+  return score;
+}
+
+function rankDestinationResults(results, query) {
+  return results
+    .map(function (item, index) {
+      return { item: item, index: index, score: topicRelevanceScore(query, item.title, item.snippet) };
+    })
+    .sort(function (a, b) { return b.score - a.score || a.index - b.index; })
+    .map(function (entry) { return entry.item; });
+}
+
 function allowedDestinationUrl(value, platform, targetType) {
   let parsed;
   try {
@@ -708,7 +736,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
       for (const item of braveResults) {
         const sourceUrl = String(item.url || "").trim();
         const canonical = allowedDestinationUrl(sourceUrl, platform, targetType);
-        if (canonical && (isPlatformScopedQuery(query) || topicMatches(relevanceQuery, item.title, item.snippet)) && !directSeen.has(canonical)) {
+        if (canonical && !directSeen.has(canonical)) {
           directSeen.add(canonical);
           directResults.push({ title: item.title, url: canonical, snippet: item.snippet });
         } else if (!canonical) {
@@ -759,7 +787,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
       if (!sourceUrl || sourceSeen.has(sourceUrl)) continue;
       sourceSeen.add(sourceUrl);
       const directUrl = allowedDestinationUrl(sourceUrl, platform, targetType);
-      if (directUrl && (isPlatformScopedQuery(query) || topicMatches(relevanceQuery, item.title, item.description)) && !directSeen.has(directUrl)) {
+      if (directUrl && !directSeen.has(directUrl)) {
         directSeen.add(directUrl);
         directResults.push({
           title: String(item.title || directUrl).slice(0, 240),
@@ -896,7 +924,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     for (const pageResults of fallbackBatches) {
       for (const item of pageResults) {
         const canonical = allowedDestinationUrl(item.url, platform, targetType);
-        if (canonical && (isPlatformScopedQuery(query) || topicMatches(relevanceQuery, item.title, item.snippet)) && !directSeen.has(canonical)) {
+        if (canonical && !directSeen.has(canonical)) {
           directSeen.add(canonical);
           directResults.push({ title: String(item.title || canonical).slice(0, 240), url: canonical, snippet: String(item.snippet || "").slice(0, 600) });
         } else if (!canonical && topicMatches(relevanceQuery, item.title, item.snippet)) {
@@ -1105,7 +1133,7 @@ export default {
             snippet: item.snippet.slice(0, 600),
             domain: new URL(safeUrl).hostname
           });
-          if (results.length >= requestedLimit) break;
+          if (results.length >= candidateLimit) break;
         }
         return results;
       };
@@ -1183,6 +1211,10 @@ export default {
         }
       }
 
+      // Select the first requestedLimit candidates only after relevance ranking.
+      // Ties preserve the result order supplied by the upstream public index.
+      results = rankDestinationResults(results, query).slice(0, requestedLimit);
+
       const searchSources = summarizeSearchSources(providerAttempts);
       if (!results.length && searchSources.available_count === 0) {
         return responseJson({
@@ -1196,6 +1228,11 @@ export default {
         results: results,
         requested: requestedLimit,
         returned: results.length,
+        ranking: {
+          method: "topic relevance, then public search-index order",
+          follower_counts_used: false,
+          note: "Follower counts are not provided consistently by the public search indexes used by this Worker."
+        },
         query: query,
         location: location,
         location_relaxed: locationRelaxed,
