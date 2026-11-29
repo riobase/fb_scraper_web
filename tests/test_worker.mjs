@@ -163,7 +163,8 @@ test("provider HTTP errors are surfaced instead of reported as empty matches", a
     const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
     const b = await r.json();
     assert.equal(r.status, 503);
-    assert.match(b.detail, /No public search provider is currently reachable/);
+    assert.match(b.error, /No public search provider is currently reachable/);
+    assert.match(b.detail, /not a confirmed no-match result/);
     assert.equal(b.search_sources.available_count, 0);
   } finally { globalThis.fetch = originalFetch; }
 });
