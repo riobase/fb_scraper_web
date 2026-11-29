@@ -14,7 +14,7 @@ test("status reports Purili as the public search provider and preserves CORS", a
   assert.equal(r.status, 200);
   assert.equal(r.headers.get("access-control-allow-origin"), "https://riobase.github.io");
   assert.equal(b.search_configured, true);
-  assert.equal(b.search_provider, "Public search indexes (Purili, Google, Bing, Jina, SearXNG, Reddit)");
+  assert.equal(b.search_provider, "Brave Search API (optional), Purili, Bing, Jina, SearXNG, Reddit");
 });
 
 test("Facebook group search uses Purili and filters unrelated URLs", async () => {
