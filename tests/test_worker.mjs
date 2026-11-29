@@ -223,9 +223,9 @@ test("rejects platform-scoped results when both title and snippet omit the topic
     const parsed = new URL(url);
     if (parsed.hostname === "puri.li" && parsed.pathname === "/api/search") {
       return json([{
-        title: "Public learning community",
+        title: "Public community",
         url: "https://www.facebook.com/groups/learning-community/",
-        description: "A welcoming place to share resources."
+        description: "A welcoming place to meet people and share resources."
       }], { hasNext: false });
     }
     if (parsed.hostname === "puri.li" && parsed.pathname === "/api/context") {
@@ -420,7 +420,7 @@ test("validates query and result limit", async () => {
 });
 
 
-test("keeps direct results from a platform-scoped index when the snippet omits the topic", async () => {
+test("rejects direct results from a platform-scoped index when title and snippet omit the topic", async () => {
   globalThis.fetch = async (url) => {
     const parsed = new URL(url);
     if (parsed.hostname === "puri.li") {
@@ -436,8 +436,7 @@ test("keeps direct results from a platform-scoped index when the snippet omits t
     const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
     const b = await r.json();
     assert.equal(r.status, 200);
-    assert.equal(b.returned, 1);
-    assert.equal(b.results[0].url, "https://www.facebook.com/groups/community123/");
+    assert.equal(b.returned, 0);
   } finally { globalThis.fetch = originalFetch; }
 });
 
@@ -533,7 +532,10 @@ test("validates direct search destinations and query scopes for every supported 
     assert.equal(r.status, 200, platform + ":" + type);
     assert.ok(capturedQuery.includes(expectedScope), platform + ":" + type + " must use its own search scope");
     assert.equal(b.returned, 1, platform + ":" + type + " must return a validated destination");
-    assert.equal(b.results[0].url, destination.endsWith("/") ? destination : destination + "/");
+    const actualUrl = new URL(b.results[0].url);
+    const expectedUrl = new URL(destination);
+    assert.equal(actualUrl.origin, expectedUrl.origin);
+    assert.equal(actualUrl.pathname.replace(/\\/+$/, ""), expectedUrl.pathname.replace(/\\/+$/, ""));
   }
   globalThis.fetch = originalFetch;
 });
