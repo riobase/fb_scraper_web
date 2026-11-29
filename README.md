@@ -62,3 +62,15 @@ Search Worker tests:
 \`\`\`bash
 node --test tests/test_worker.mjs
 \`\`\`
+
+
+### Optional reliable search provider (recommended)
+
+The Worker supports the official Brave Search API as a first-party JSON provider. It avoids HTML scraping of Google/Bing and Jina Reader, which can return HTTP 429/403 from serverless IP ranges.
+
+1. Create a Brave Search API key at https://brave.com/search/api/.
+2. In the Cloudflare dashboard, open **Workers & Pages → smpost-search-api → Settings → Variables and Secrets**.
+3. Add a **Secret** named \`BRAVE_API_KEY\` with the key as its value. Never commit the key to GitHub or put it in the frontend.
+4. Check \`/api/status\`; it reports \`brave_api_configured: true\` when the Worker can read the secret.
+
+Brave currently advertises $5 in monthly free credits and $5 per 1,000 Web Search requests. API results still depend on what Brave has indexed; it cannot expose private Facebook groups or guarantee that every public group is indexed.
