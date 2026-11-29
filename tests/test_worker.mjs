@@ -312,11 +312,13 @@ test("parses SearXNG JSON search results", async () => {
 
 test("uses a query-based Google fallback when the independent index has no matches", async () => {
   const calls = [];
+  const googleQueries = [];
   globalThis.fetch = async (url) => {
     const parsed = new URL(url);
     calls.push(parsed.hostname);
     if (parsed.hostname === "puri.li") return json([]);
     if (parsed.hostname === "www.google.com") {
+      googleQueries.push(parsed.searchParams.get("q") || "");
       return new Response('<html><a href="https://www.google.com/url?q=https%3A%2F%2Fwww.facebook.com%2Fgroups%2Feducation-hub&sa=U"><h3>Education Hub</h3></a></html>', {
         status: 200, headers: { "content-type": "text/html" }
       });
@@ -333,33 +335,44 @@ test("uses a query-based Google fallback when the independent index has no match
     const b = await r.json();
     assert.equal(r.status, 200);
     assert.ok(calls.includes("www.google.com"));
+    assert.ok(googleQueries.some((q) => /site:facebook\.com\/groups/.test(q)), "fallback Google query must retain the Facebook group scope");
     assert.equal(b.returned, 2);
     assert.equal(b.results[0].url, "https://www.facebook.com/groups/education-hub/");
   } finally { globalThis.fetch = originalFetch; }
 });
 
 
-test("uses Jina Reader as a final public search fallback", async () => {
-  const hosts = [];
+test("routes the Jina Brave fallback to Brave Search, not Google", async () => {
+  const readerPaths = [];
   globalThis.fetch = async (url) => {
     const parsed = new URL(url);
-    hosts.push(parsed.hostname);
     if (parsed.hostname === "puri.li") return json([]);
     if (parsed.hostname === "www.google.com" || parsed.hostname === "www.bing.com") {
       return new Response("blocked", { status: 503 });
     }
     if (parsed.hostname === "r.jina.ai") {
-      return new Response("[Education group](https://www.facebook.com/groups/education-hub)", {
-        status: 200, headers: { "content-type": "text/plain" }
-      });
+      readerPaths.push(parsed.pathname);
+      if (parsed.pathname.includes("search.brave.com/search")) {
+        return new Response("[Education group](https://www.facebook.com/groups/education-hub)", {
+          status: 200, headers: { "content-type": "text/plain" }
+        });
+      }
+      return new Response("", { status: 200, headers: { "content-type": "text/plain" } });
     }
-    throw new Error("Unexpected provider " + parsed.hostname);
+    if (parsed.hostname === "search.jeremyh.xyz") {
+      return json([]);
+    }
+    if (parsed.hostname === "www.reddit.com" || parsed.hostname === "old.reddit.com") {
+      return new Response(JSON.stringify({ data: { children: [] } }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (parsed.hostname === "www.facebook.com") return new Response("blocked", { status: 400 });
+    throw new Error("Unexpected URL " + url);
   };
   try {
     const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
     const b = await r.json();
     assert.equal(r.status, 200);
-    assert.ok(hosts.includes("r.jina.ai"));
+    assert.ok(readerPaths.some((path) => path.includes("search.brave.com/search")), "Jina must read the Brave Search endpoint");
     assert.equal(b.returned, 1);
     assert.equal(b.results[0].url, "https://www.facebook.com/groups/education-hub/");
   } finally { globalThis.fetch = originalFetch; }
@@ -405,4 +418,26 @@ test("validates query and result limit", async () => {
   assert.equal(empty.status, 400);
   const many = await worker.fetch(new Request("https://worker.example/api/discover?q=education&limit=301"));
   assert.equal(many.status, 400);
+});
+
+
+test("keeps direct results from a platform-scoped index when the snippet omits the topic", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li") {
+      return json([{
+        title: "Public community",
+        url: "https://www.facebook.com/groups/community123",
+        description: "A place for community discussions and shared resources."
+      }]);
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://www.facebook.com/groups/community123/");
+  } finally { globalThis.fetch = originalFetch; }
 });
