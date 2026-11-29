@@ -469,7 +469,7 @@ test("extracts social links from a page returned by a platform-scoped index quer
     }
     if (parsed.hostname === "directory.example") {
       return new Response(
-        '<html><a href="https://www.facebook.com/groups/open-education-community/">Community</a></html>',
+        '<html><a href="https://www.facebook.com/groups/open-education-community/">Education Community</a></html>',
         { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }
       );
     }
@@ -569,7 +569,7 @@ test("uses Bing's structured RSS feed for a platform-scoped destination search",
 
 
 
-test("keeps valid platform destinations returned by a relevant public search even when the title omits the topic", async () => {
+test("requires topic evidence on a direct platform result, even for a site-scoped query", async () => {
   globalThis.fetch = async (url) => {
     const parsed = new URL(url);
     if (parsed.hostname === "puri.li") return json([]);
@@ -580,7 +580,7 @@ test("keeps valid platform destinations returned by a relevant public search eve
     }
     if (parsed.hostname === "www.google.com") {
       return new Response(
-        '<html><a href="https://www.tiktok.com/@creatorone"><h3>Creator One</h3></a></html>',
+        '<html><a href="https://www.tiktok.com/@creatorone"><h3>Education Creator One</h3></a></html>',
         { status: 200, headers: { "content-type": "text/html" } }
       );
     }
@@ -602,6 +602,43 @@ test("keeps valid platform destinations returned by a relevant public search eve
     assert.equal(payload.results[0].url, "https://www.tiktok.com/@creatorone");
     assert.equal(payload.ranking.follower_counts_used, false);
     assert.match(payload.ranking.method, /topic relevance/);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+
+test("rejects unrelated TikTok social icons on an education article", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li") return json([{ title: "Education article", url: "https://fluxnote.example/education", description: "An article about education." }]);
+    if (parsed.hostname === "fluxnote.example") return new Response(
+      '<html><body><h1>Education creator marketing tips</h1><a href="https://www.tiktok.com/@fluxnote" aria-label="TikTok">Follow us</a></body></html>',
+      { status: 200, headers: { "content-type": "text/html" } }
+    );
+    return new Response("blocked", { status: 503 });
+  };
+  try {
+    const response = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=tiktok&type=profile&limit=10", origin));
+    const payload = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(payload.returned, 0);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("rejects generic Instagram icons on an education directory page", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li") return json([{ title: "Education directory", url: "https://education.example/directory", description: "Education resources and schools." }]);
+    if (parsed.hostname === "education.example") return new Response(
+      '<html><body><h1>Education directory</h1><a href="https://www.instagram.com/education_com/" aria-label="Instagram">Instagram</a></body></html>',
+      { status: 200, headers: { "content-type": "text/html" } }
+    );
+    return new Response("blocked", { status: 503 });
+  };
+  try {
+    const response = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=instagram&type=profile&limit=10", origin));
+    const payload = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(payload.returned, 0);
   } finally { globalThis.fetch = originalFetch; }
 });
 

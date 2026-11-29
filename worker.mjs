@@ -380,6 +380,49 @@ function extractDestinationLinks(value) {
   });
 }
 
+
+function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
+  const source = decodeEntities(String(value || ""));
+  const results = [];
+  const seen = new Set();
+  const addIfRelevant = function (rawUrl, evidence) {
+    let resolved = "";
+    try { resolved = new URL(unwrapSearchUrl(rawUrl), baseUrl || "https://example.com").href; } catch (_) { return; }
+    const canonicalEvidence = String(evidence || "") + " " + (() => {
+      try { return decodeURIComponent(new URL(resolved).pathname).replace(/[._\-/]+/g, " "); } catch (_) { return ""; }
+    })();
+    if (!topicMatches(topicQuery, canonicalEvidence, "") || seen.has(resolved)) return;
+    seen.add(resolved);
+    results.push(resolved);
+  };
+
+  // Only accept a social link when its own label or account slug identifies
+  // the requested topic. The directory page's title alone is not evidence:
+  // generic header/footer social icons are common false positives.
+  for (const match of source.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)) {
+    const attrs = match[1] || "";
+    const hrefMatch = attrs.match(/\bhref\s*=\s*(["'])(.*?)\1/i);
+    if (!hrefMatch) continue;
+    const label = [
+      stripMarkup(match[2]),
+      getAttribute(attrs, "title"),
+      getAttribute(attrs, "aria-label"),
+      getAttribute(attrs, "alt")
+    ].filter(Boolean).join(" ");
+    addIfRelevant(decodeEntities(hrefMatch[2]), label);
+  }
+
+  // Reader/context text may contain bare URLs instead of anchors. Require
+  // topical wording immediately around that specific URL, not elsewhere on
+  // the source page.
+  for (const match of source.matchAll(/https?:\/\/[^\s<>"')\]]+/g)) {
+    const raw = match[0].replace(/[.,;:!?]+$/g, "");
+    const nearby = stripMarkup(source.slice(Math.max(0, match.index - 180), Math.min(source.length, match.index + raw.length + 180)));
+    addIfRelevant(raw, nearby);
+  }
+  return results;
+}
+
 function extractGoogleResults(html) {
   const source = String(html || "");
   if (/\/sorry\/|unusual traffic|captcha/i.test(source)) throw new Error("Google search challenged this request");
@@ -736,7 +779,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
       for (const item of braveResults) {
         const sourceUrl = String(item.url || "").trim();
         const canonical = allowedDestinationUrl(sourceUrl, platform, targetType);
-        if (canonical && !directSeen.has(canonical)) {
+        if (canonical && topicMatches(relevanceQuery, item.title, item.snippet) && !directSeen.has(canonical)) {
           directSeen.add(canonical);
           directResults.push({ title: item.title, url: canonical, snippet: item.snippet });
         } else if (!canonical) {
@@ -821,7 +864,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
       for (const item of scopedBingResults) {
         const sourceUrl = String(item.url || "").trim();
         const canonical = allowedDestinationUrl(sourceUrl, platform, targetType);
-        if (canonical && !directSeen.has(canonical)) {
+        if (canonical && topicMatches(relevanceQuery, item.title, item.snippet) && !directSeen.has(canonical)) {
           directSeen.add(canonical);
           directResults.push({ title: String(item.title || canonical).slice(0, 240), url: canonical, snippet: String(item.snippet || "").slice(0, 600) });
         } else if (!canonical && topicMatches(relevanceQuery, item.title, item.snippet)) {
@@ -861,18 +904,13 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     }).slice(0, 5)
   });
   for (const entry of htmlPages) {
-    const candidates = [];
+    let candidates = [];
     if (entry.html) {
-      for (const match of entry.html.matchAll(/\bhref\s*=\s*(["'])(.*?)\1/gi)) {
-        const href = decodeEntities(match[2] || "").trim();
-        if (!href || /^(?:javascript:|mailto:|tel:|#)/i.test(href)) continue;
-        try { candidates.push(new URL(href, entry.source.url).href); } catch (_) {}
-      }
-      candidates.push(...extractDestinationLinks(entry.html));
+      candidates = extractRelevantDestinationLinks(entry.html, entry.source.url, relevanceQuery);
     }
 
-    // Some indexed directories expose links only in their extracted text.
-    // Call Context only when the live HTML did not contain any destination URL.
+    // Some indexed directories expose links only in extracted text. Inspect
+    // that text only when no individually relevant link was found in HTML.
     if (!candidates.length) {
       const context = await fetchPuriliContext(entry.source.url);
       if (context) {
@@ -881,13 +919,13 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
           context.summary || "",
           ...(Array.isArray(context.passages) ? context.passages : [])
         ].join("\n");
-        candidates.push(...extractDestinationLinks(contextText));
+        candidates = extractRelevantDestinationLinks(contextText, entry.source.url, relevanceQuery);
       }
     }
 
     for (const rawUrl of candidates) {
       const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
-      if (!canonical || !(isPlatformScopedQuery(query) || topicMatches(relevanceQuery, entry.source.title, entry.source.description)) || directSeen.has(canonical)) continue;
+      if (!canonical || directSeen.has(canonical)) continue;
       directSeen.add(canonical);
       directResults.push({
         title: entry.source.title + " — " + new URL(canonical).pathname.replace(/\/+$/, ""),
@@ -924,7 +962,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     for (const pageResults of fallbackBatches) {
       for (const item of pageResults) {
         const canonical = allowedDestinationUrl(item.url, platform, targetType);
-        if (canonical && !directSeen.has(canonical)) {
+        if (canonical && topicMatches(relevanceQuery, item.title, item.snippet) && !directSeen.has(canonical)) {
           directSeen.add(canonical);
           directResults.push({ title: String(item.title || canonical).slice(0, 240), url: canonical, snippet: String(item.snippet || "").slice(0, 600) });
         } else if (!canonical && topicMatches(relevanceQuery, item.title, item.snippet)) {
@@ -958,13 +996,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     });
     for (const entry of directoryHtml) {
       if (!entry.html) continue;
-      const candidates = [];
-      for (const match of entry.html.matchAll(/\bhref\s*=\s*(["'])(.*?)\1/gi)) {
-        const href = decodeEntities(match[2] || "").trim();
-        if (!href || /^(?:javascript:|mailto:|tel:|#)/i.test(href)) continue;
-        try { candidates.push(new URL(href, entry.source.url).href); } catch (_) {}
-      }
-      candidates.push(...extractDestinationLinks(entry.html));
+      const candidates = extractRelevantDestinationLinks(entry.html, entry.source.url, relevanceQuery);
       for (const rawUrl of candidates) {
         const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
         if (!canonical || directSeen.has(canonical)) continue;
@@ -979,7 +1011,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
       if (directResults.length >= limit) break;
     }
   }
-  if (allowFallback !== false && directResults.length < limit) {
+  if (allowFallback !== false && directResults.length < limit && platform === "facebook" && targetType === "group") {
     const redditResults = await fetchRedditDestinationResults(relevanceQuery, platform, targetType, limit - directResults.length, diagnostics);
     for (const item of redditResults) {
       if (directSeen.has(item.url)) continue;
