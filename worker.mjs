@@ -114,6 +114,10 @@ function topicTerms(query) {
     .filter(function (word) { return word.length > 2 && !generic.has(word); });
 }
 
+function isPlatformScopedQuery(query) {
+  return /(?:^|\\s)site:(?:www\\.)?(?:facebook\\.com|instagram\\.com|tiktok\\.com|t\\.me|x\\.com|twitter\\.com|linkedin\\.com|youtube\\.com|pinterest\\.com)/i.test(String(query || ""));
+}
+
 function topicMatches(query, title, description) {
   const terms = topicTerms(query);
   if (!terms.length) return true;
@@ -387,27 +391,36 @@ function extractJinaResults(text) {
 }
 
 async function fetchSearxSearchPage(query) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
-  try {
-    const url = new URL("https://search.jeremyh.xyz/search");
-    url.searchParams.set("q", query);
-    url.searchParams.set("format", "json");
-    url.searchParams.set("language", "en");
-    const response = await fetch(url.toString(), {
-      headers: { "accept": "application/json", "accept-language": "en-US,en;q=0.9", "user-agent": "Mozilla/5.0 (compatible; smpost-search-api/1.0)" },
-      signal: controller.signal,
-      cf: { cacheTtl: 0, cacheEverything: false }
-    });
-    if (!response.ok) throw new Error("SearXNG returned HTTP " + response.status);
-    let payload;
-    try { payload = await response.json(); }
-    catch (_) { throw new Error("SearXNG did not return its JSON search format"); }
-    if (!payload || !Array.isArray(payload.results)) throw new Error("SearXNG response did not contain a results array");
-    return payload.results.map(function (item) {
-      return { title: String(item.title || item.url || "").slice(0, 240), url: String(item.url || ""), snippet: String(item.content || item.snippet || "").slice(0, 600) };
-    }).filter(function (item) { return item.title && item.url; });
-  } finally { clearTimeout(timeout); }
+  // Public instances differ in uptime and whether JSON output is enabled.
+  // Try two independently monitored instances if one blocks the Worker.
+  const instances = ["https://search.jeremyh.xyz", "https://shrt.win", "https://searx.ononoki.org"];
+  const failures = [];
+  for (const base of instances) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4500);
+    try {
+      const url = new URL(base + "/search");
+      url.searchParams.set("q", query);
+      url.searchParams.set("format", "json");
+      url.searchParams.set("language", "en");
+      const response = await fetch(url.toString(), {
+        headers: { "accept": "application/json", "accept-language": "en-US,en;q=0.9", "user-agent": "Mozilla/5.0 (compatible; smpost-search-api/1.0)" },
+        signal: controller.signal,
+        cf: { cacheTtl: 0, cacheEverything: false }
+      });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      let payload;
+      try { payload = await response.json(); }
+      catch (_) { throw new Error("JSON output is disabled or the response is not JSON"); }
+      if (!payload || !Array.isArray(payload.results)) throw new Error("Response did not contain a results array");
+      return payload.results.map(function (item) {
+        return { title: String(item.title || item.url || "").slice(0, 240), url: String(item.url || ""), snippet: String(item.content || item.snippet || "").slice(0, 600) };
+      }).filter(function (item) { return item.title && item.url; });
+    } catch (error) {
+      failures.push(base.replace(/^https:\/\//, "") + ": " + String(error && error.message ? error.message : "request failed"));
+    } finally { clearTimeout(timeout); }
+  }
+  throw new Error("All public SearXNG instances failed: " + failures.join("; ").slice(0, 180));
 }
 
 async function fetchFallbackSearchPage(provider, query) {
@@ -613,7 +626,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
       if (!sourceUrl || sourceSeen.has(sourceUrl)) continue;
       sourceSeen.add(sourceUrl);
       const directUrl = allowedDestinationUrl(sourceUrl, platform, targetType);
-      if (directUrl && topicMatches(relevanceQuery, item.title, item.description) && !directSeen.has(directUrl)) {
+      if (directUrl && (isPlatformScopedQuery(query) || topicMatches(relevanceQuery, item.title, item.description)) && !directSeen.has(directUrl)) {
         directSeen.add(directUrl);
         directResults.push({
           title: String(item.title || directUrl).slice(0, 240),

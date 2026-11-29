@@ -170,6 +170,54 @@ test("provider HTTP errors are surfaced instead of reported as empty matches", a
 });
 
 
+test("keeps platform-scoped results when the topic is absent from the snippet", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li" && parsed.pathname === "/api/search") {
+      return json([{
+        title: "Public learning community",
+        url: "https://www.facebook.com/groups/learning-community/",
+        description: "A welcoming place to share resources."
+      }], { hasNext: false });
+    }
+    if (parsed.hostname === "puri.li" && parsed.pathname === "/api/context") {
+      return new Response(JSON.stringify({ content: "" }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://www.facebook.com/groups/learning-community/");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("tries an alternate public SearXNG instance after the first is blocked", async () => {
+  const hosts = [];
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    hosts.push(parsed.hostname);
+    if (parsed.hostname === "puri.li") return json([]);
+    if (parsed.hostname === "search.jeremyh.xyz") return new Response("blocked", { status: 530 });
+    if (parsed.hostname === "shrt.win") return new Response(JSON.stringify({
+      results: [{ title: "Education Hub", url: "https://www.facebook.com/groups/education-hub", content: "Public group" }]
+    }), { status: 200, headers: { "content-type": "application/json" } });
+    if (parsed.hostname === "www.google.com" || parsed.hostname === "www.bing.com" || parsed.hostname === "r.jina.ai") return new Response("blocked", { status: 503 });
+    if (parsed.hostname === "www.reddit.com" || parsed.hostname === "old.reddit.com" || parsed.hostname === "www.facebook.com") return new Response("blocked", { status: 503 });
+    throw new Error("Unexpected provider " + parsed.hostname);
+  };
+  try {
+    const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.ok(hosts.includes("shrt.win"));
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://www.facebook.com/groups/education-hub/");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("falls back to Google when Purili is unavailable", async () => {
   globalThis.fetch = async (url) => {
     const parsed = new URL(url);
