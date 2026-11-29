@@ -406,3 +406,78 @@ test("validates query and result limit", async () => {
   const many = await worker.fetch(new Request("https://worker.example/api/discover?q=education&limit=301"));
   assert.equal(many.status, 400);
 });
+
+
+test("accepts site-scoped destination results across every supported platform", async () => {
+  const cases = [
+    ["facebook", "group", "https://www.facebook.com/groups/open-community", "site:facebook.com/groups"],
+    ["facebook", "page", "https://www.facebook.com/openpage", "site:facebook.com"],
+    ["instagram", "profile", "https://www.instagram.com/openprofile/", "site:instagram.com"],
+    ["tiktok", "profile", "https://www.tiktok.com/@openprofile", "site:tiktok.com"],
+    ["telegram", "group", "https://t.me/opencommunity", "site:t.me"],
+    ["telegram", "channel", "https://t.me/openchannel", "site:t.me"],
+    ["x", "profile", "https://x.com/openprofile", "site:x.com"],
+    ["x", "community", "https://x.com/i/communities/12345", "site:x.com/i/communities"],
+    ["linkedin", "page", "https://www.linkedin.com/company/openpage", "site:linkedin.com/company"],
+    ["linkedin", "group", "https://www.linkedin.com/groups/12345", "site:linkedin.com/groups"],
+    ["linkedin", "profile", "https://www.linkedin.com/in/openprofile", "site:linkedin.com/in"],
+    ["youtube", "channel", "https://www.youtube.com/@openchannel", "site:youtube.com/@"],
+    ["pinterest", "profile", "https://www.pinterest.com/openprofile", "site:pinterest.com"],
+    ["pinterest", "board", "https://www.pinterest.com/openprofile/resources", "site:pinterest.com"]
+  ];
+  for (const [platform, type, destination, scope] of cases) {
+    let requestedQuery = "";
+    globalThis.fetch = async (url) => {
+      const parsed = new URL(url);
+      if (parsed.hostname === "puri.li" && parsed.pathname === "/api/search") {
+        requestedQuery = parsed.searchParams.get("q") || "";
+        return json([{
+          title: "Public destination",
+          url: destination,
+          description: "Members share resources and discuss local interests."
+        }]);
+      }
+      throw new Error("Unexpected URL " + url);
+    };
+    const response = await worker.fetch(new Request(
+      "https://worker.example/api/discover?" +
+        new URLSearchParams({ q: "education", platform, type, limit: "1" }),
+      origin
+    ));
+    const payload = await response.json();
+    assert.equal(response.status, 200, platform + ":" + type);
+    assert.ok(requestedQuery.includes(scope), platform + ":" + type + " must send its own site scope");
+    assert.equal(payload.returned, 1, platform + ":" + type + " should accept a URL returned by its site-scoped query");
+  }
+  globalThis.fetch = originalFetch;
+});
+
+test("extracts social links from a page returned by a platform-scoped index query", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li" && parsed.pathname === "/api/search") {
+      return json([{
+        title: "Public alumni directory",
+        url: "https://directory.example/communities",
+        description: "A page listing public online communities for members."
+      }]);
+    }
+    if (parsed.hostname === "directory.example") {
+      return new Response(
+        '<html><a href="https://www.facebook.com/groups/open-education-community/">Community</a></html>',
+        { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }
+      );
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const response = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10",
+      origin
+    ));
+    const payload = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(payload.returned, 1);
+    assert.equal(payload.results[0].url, "https://www.facebook.com/groups/open-education-community/");
+  } finally { globalThis.fetch = originalFetch; }
+});
