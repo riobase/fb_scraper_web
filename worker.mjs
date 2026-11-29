@@ -413,13 +413,15 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
     addIfRelevant(decodeEntities(hrefMatch[2]), label);
   }
 
-  // Reader/context text may contain bare URLs instead of anchors. Require
-  // topical wording immediately around that specific URL, not elsewhere on
-  // the source page.
-  for (const match of source.matchAll(/https?:\/\/[^\s<>"')\]]+/g)) {
-    const raw = match[0].replace(/[.,;:!?]+$/g, "");
-    const nearby = stripMarkup(source.slice(Math.max(0, match.index - 180), Math.min(source.length, match.index + raw.length + 180)));
-    addIfRelevant(raw, nearby);
+  // Reader/context text may contain bare URLs instead of anchors. For
+  // HTML pages, rely exclusively on each anchor's own label; scanning around
+  // href attributes would accidentally borrow unrelated page-heading text.
+  if (!/<a\b/i.test(source)) {
+    for (const match of source.matchAll(/https?:\/\/[^\s<>"')\]]+/g)) {
+      const raw = match[0].replace(/[.,;:!?]+$/g, "");
+      const nearby = stripMarkup(source.slice(Math.max(0, match.index - 180), Math.min(source.length, match.index + raw.length + 180)));
+      addIfRelevant(raw, nearby);
+    }
   }
   return results;
 }
