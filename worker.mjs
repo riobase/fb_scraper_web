@@ -414,6 +414,9 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
       const tail = source.slice(container.index);
       const close = new RegExp("</" + tag + "\\s*>", "i").exec(tail);
       if (!close) continue;
+      // Ignore containers that already closed before this anchor; otherwise
+      // a footer icon could inherit the previous card's topic evidence.
+      if (close.index + close[0].length <= match.index - container.index) continue;
       const block = tail.slice(0, close.index + close[0].length);
       const cardLike = tag === "li" || tag === "article" || tag === "section" ||
         /class\s*=\s*["'][^"']*(?:card|item|result|listing|entry|profile|channel|group)[^"']*["']/i.test(container[0]);
