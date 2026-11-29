@@ -397,7 +397,7 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
   // Directory cards often put a social URL in an icon while the account
   // name and description sit beside it. Match against the nearest bounded
   // listing block, not just the icon label and never the whole page.
-  for ( (const match of source.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)) {
+  for (const match of source.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)) {
     const attrs = match[1] || "";
     const hrefMatch = attrs.match(/\bhref\s*=\s*(["'])(.*?)\1/i);
     if (!hrefMatch) continue;
