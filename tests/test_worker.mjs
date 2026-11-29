@@ -565,6 +565,43 @@ test("uses Bing's structured RSS feed for a platform-scoped destination search",
 });
 
 
+
+test("keeps valid platform destinations returned by a relevant public search even when the title omits the topic", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li") return json([]);
+    if (parsed.hostname === "www.bing.com") {
+      return new Response("<rss version=\"2.0\"><channel></channel></rss>", {
+        status: 200, headers: { "content-type": "application/rss+xml" }
+      });
+    }
+    if (parsed.hostname === "www.google.com") {
+      return new Response(
+        '<html><a href="https://www.tiktok.com/@creatorone"><h3>Creator One</h3></a></html>',
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (parsed.hostname === "r.jina.ai" || parsed.hostname === "search.jeremyh.xyz" ||
+        parsed.hostname === "shrt.win" || parsed.hostname === "searx.ononoki.org" ||
+        parsed.hostname === "www.reddit.com" || parsed.hostname === "old.reddit.com") {
+      return new Response("blocked", { status: 503 });
+    }
+    throw new Error("Unexpected provider " + parsed.hostname);
+  };
+  try {
+    const response = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=education&platform=tiktok&type=profile&limit=5",
+      origin
+    ));
+    const payload = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(payload.returned, 1);
+    assert.equal(payload.results[0].url, "https://www.tiktok.com/@creatorone");
+    assert.equal(payload.ranking.follower_counts_used, false);
+    assert.match(payload.ranking.method, /topic relevance/);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("education search expands to related learning and technology terms when exact results are short", async () => {
   const puriliQueries = [];
   globalThis.fetch = async (url) => {
