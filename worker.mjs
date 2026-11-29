@@ -60,7 +60,7 @@ function stripMarkup(value) {
 }
 
 function getAttribute(tag, name) {
-  const match = String(tag || "").match(new RegExp(name + "\s*=\s*(['\"])(.*?)\\1", "i"));
+  const match = String(tag || "").match(new RegExp(name + "\\s*=\\s*(['\"])(.*?)\\1", "i"));
   return match ? decodeEntities(match[2]) : "";
 }
 
@@ -115,7 +115,7 @@ function topicTerms(query) {
 }
 
 function isPlatformScopedQuery(query) {
-  return /(?:^|\\s)site:(?:www\\.)?(?:facebook\\.com|instagram\\.com|tiktok\\.com|t\\.me|x\\.com|twitter\\.com|linkedin\\.com|youtube\\.com|pinterest\\.com)/i.test(String(query || ""));
+  return /(?:^|\s)site:(?:www\.)?(?:facebook\.com|instagram\.com|tiktok\.com|t\.me|x\.com|twitter\.com|linkedin\.com|youtube\.com|pinterest\.com)/i.test(String(query || ""));
 }
 
 function topicMatches(query, title, description) {
@@ -443,6 +443,7 @@ async function fetchFallbackSearchPage(provider, query) {
     if (provider.startsWith("jina")) {
       const engine = provider === "jina-bing" ? "https://www.bing.com/search" :
         provider === "jina-yahoo" ? "https://search.yahoo.com/search" :
+        provider === "jina-brave" ? "https://search.brave.com/search" :
         "https://www.google.com/search";
       const url = new URL("https://r.jina.ai/" + engine);
       url.searchParams.set(provider === "jina-yahoo" ? "p" : "q", query);
@@ -723,10 +724,17 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     // Public search engines often return directory/article pages rather than
     // the social destination URL itself. Inspect a small number of relevant
     // pages and extract only links matching the requested network and type.
+    // Apply the selected platform/type restriction to fallback web indexes too.
+    // Without this, the fallback engines return broad articles (for example,
+    // gym directories) that cannot satisfy a request for actual social profiles.
+    const platformScope = SEARCH_SCOPES[platform + ":" + targetType] || "";
+    const fallbackQuery = platformScope && !isPlatformScopedQuery(query)
+      ? (platformScope + " " + query).trim()
+      : query;
     const providers = ["google", "bing", "jina-google", "jina-brave", "searxng"];
     const fallbackBatches = await Promise.all(providers.map(async function (provider) {
       try {
-        const pageResults = await fetchFallbackSearchPage(provider, query);
+        const pageResults = await fetchFallbackSearchPage(provider, fallbackQuery);
         if (Array.isArray(diagnostics)) diagnostics.push({
           provider: provider, status: "ok", result_count: pageResults.length,
           samples: pageResults.slice(0, 5).map(function (item) {
@@ -744,7 +752,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     for (const pageResults of fallbackBatches) {
       for (const item of pageResults) {
         const canonical = allowedDestinationUrl(item.url, platform, targetType);
-        if (canonical && (isPlatformScopedQuery(query) || topicMatches(relevanceQuery, item.title, item.snippet)) && !directSeen.has(canonical)) {
+        if (canonical && (isPlatformScopedQuery(fallbackQuery) || topicMatches(relevanceQuery, item.title, item.snippet)) && !directSeen.has(canonical)) {
           directSeen.add(canonical);
           directResults.push({ title: String(item.title || canonical).slice(0, 240), url: canonical, snippet: String(item.snippet || "").slice(0, 600) });
         } else if (!canonical && topicMatches(relevanceQuery, item.title, item.snippet)) {
