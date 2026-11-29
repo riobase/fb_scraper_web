@@ -60,7 +60,7 @@ function stripMarkup(value) {
 }
 
 function getAttribute(tag, name) {
-  const match = String(tag || "").match(new RegExp(name + "\s*=\s*(['\"])(.*?)\\1", "i"));
+  const match = String(tag || "").match(new RegExp("\\b" + name + "\\s*=\\s*(['\"])(.*?)\\1", "i"));
   return match ? decodeEntities(match[2]) : "";
 }
 
@@ -115,27 +115,92 @@ function topicTerms(query) {
 }
 
 function isPlatformScopedQuery(query) {
-  return /(?:^|\\s)site:(?:www\\.)?(?:facebook\\.com|instagram\\.com|tiktok\\.com|t\\.me|x\\.com|twitter\\.com|linkedin\\.com|youtube\\.com|pinterest\\.com)/i.test(String(query || ""));
+  return /(?:^|\s)site:(?:www\.)?(?:facebook\.com|instagram\.com|tiktok\.com|t\.me|x\.com|twitter\.com|linkedin\.com|youtube\.com|pinterest\.com)/i.test(String(query || ""));
+}
+
+const TOPIC_RELATED_TERMS = {
+  education: ["educational", "educator", "educators", "teacher", "teachers", "teaching", "school", "schools", "learning", "academic", "academics", "tutor", "tutors", "student", "students", "university", "universities", "college", "colleges"],
+  fitness: ["exercise", "exercises", "workout", "workouts", "gym", "gyms", "training", "wellness", "bodybuilding"],
+  technology: ["tech", "software", "developer", "developers", "programming", "computer", "computers", "artificial intelligence", "digital"],
+  music: ["musician", "musicians", "song", "songs", "singer", "singers", "band", "bands", "audio", "instrument", "instruments"],
+  travel: ["tourism", "tourist", "tourists", "vacation", "vacations", "trip", "trips", "traveler", "travelers", "destination", "destinations"],
+  food: ["cooking", "cook", "recipe", "recipes", "cuisine", "culinary", "restaurant", "restaurants", "chef", "chefs"],
+  business: ["entrepreneur", "entrepreneurs", "entrepreneurship", "startup", "startups", "company", "companies", "commerce"],
+  marketing: ["advertising", "advertisement", "branding", "promotion", "social media", "content marketing"],
+  photography: ["photo", "photos", "photographer", "photographers", "camera", "cameras", "videography"],
+  gaming: ["game", "games", "gamer", "gamers", "videogame", "videogames", "esports"],
+  beauty: ["makeup", "cosmetics", "skincare", "skin care", "salon", "salons"],
+  fashion: ["style", "clothing", "outfit", "outfits", "apparel", "designer"],
+  parenting: ["parent", "parents", "family", "families", "childcare", "mother", "father"],
+  health: ["wellness", "healthcare", "medical", "medicine", "nutrition", "fitness"],
+  "real estate": ["realty", "property", "properties", "realtor", "realtors", "housing"]
+};
+
+function topicWordVariants(word) {
+  const normalized = String(word || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  if (!normalized) return [];
+  const variants = new Set([normalized, ...(TOPIC_RELATED_TERMS[normalized] || [])]);
+  // Add conservative spelling/inflection forms for topics not in the curated list.
+  if (normalized.length > 4) {
+    if (normalized.endsWith("ies")) variants.add(normalized.slice(0, -3) + "y");
+    if (normalized.endsWith("s") && !normalized.endsWith("ss")) variants.add(normalized.slice(0, -1));
+    if (normalized.endsWith("ing") && normalized.length > 6) {
+      const stem = normalized.slice(0, -3);
+      variants.add(stem);
+      variants.add(stem + "e");
+    }
+    if (normalized.endsWith("ed") && normalized.length > 5) variants.add(normalized.slice(0, -2));
+    if (normalized.endsWith("y")) variants.add(normalized.slice(0, -1) + "ies");
+    else variants.add(normalized + "s");
+  }
+  return Array.from(variants).slice(0, 24);
+}
+
+function hasTopicVariant(text, variant) {
+  const normalizedText = String(text || "").toLowerCase();
+  const normalizedVariant = String(variant || "").toLowerCase();
+  if (!normalizedVariant) return false;
+  if (normalizedVariant.includes(" ")) return normalizedText.includes(normalizedVariant);
+  return normalizedText.split(/[^a-z0-9]+/).includes(normalizedVariant);
 }
 
 function topicMatches(query, title, description) {
   const terms = topicTerms(query);
   if (!terms.length) return true;
+  const groups = terms.map(topicWordVariants);
   const titleText = String(title || "").toLowerCase();
   const descriptionText = String(description || "").toLowerCase();
-  const matchesTerm = function (text, term) {
-    if (text.includes(term)) return true;
-    // Stems and closely related terms keep topic matching useful across wording.
-    if (term.length >= 7 && text.includes(term.slice(0, 5))) return true;
-    if (term === "education") return /educat|teacher|school|classroom|learning|academic|teach/i.test(text);
-    return false;
+  const matchesGroup = function (text, variants) {
+    return variants.some(function (variant) { return hasTopicVariant(text, variant); });
   };
-  const titleMatches = terms.filter(function (term) { return matchesTerm(titleText, term); }).length;
-  const descriptionMatches = terms.filter(function (term) { return matchesTerm(descriptionText, term); }).length;
+  const titleMatches = groups.filter(function (variants) { return matchesGroup(titleText, variants); }).length;
+  const descriptionMatches = groups.filter(function (variants) { return matchesGroup(descriptionText, variants); }).length;
   const required = terms.length === 1 ? 1 : Math.min(2, Math.ceil(terms.length / 2));
   return titleMatches >= required || (titleMatches > 0 && titleMatches + descriptionMatches >= required);
 }
 
+function buildRelatedTopicQuery(query) {
+  const original = String(query || "").trim();
+  if (!original) return "";
+  const words = original.split(/\s+/);
+  const variants = new Set([original]);
+  for (let index = 0; index < words.length; index++) {
+    const token = words[index];
+    const normalized = token.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "");
+    const related = topicWordVariants(normalized).filter(function (candidate) { return candidate !== normalized; });
+    for (const candidate of related) {
+      const changed = words.slice();
+      changed[index] = token.replace(normalized, candidate);
+      variants.add(changed.join(" "));
+      if (variants.size >= 12) break;
+    }
+    if (variants.size >= 12) break;
+  }
+  if (variants.size <= 1) return "";
+  return "(" + Array.from(variants).map(function (variant) {
+    return '"' + variant.replace(/"/g, "") + '"';
+  }).join(" OR ") + ")";
+}
 function allowedDestinationUrl(value, platform, targetType) {
   let parsed;
   try {
@@ -443,6 +508,7 @@ async function fetchFallbackSearchPage(provider, query) {
     if (provider.startsWith("jina")) {
       const engine = provider === "jina-bing" ? "https://www.bing.com/search" :
         provider === "jina-yahoo" ? "https://search.yahoo.com/search" :
+        provider === "jina-brave" ? "https://search.brave.com/search" :
         "https://www.google.com/search";
       const url = new URL("https://r.jina.ai/" + engine);
       url.searchParams.set(provider === "jina-yahoo" ? "p" : "q", query);
@@ -643,7 +709,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
       if (!sourceUrl || sourceSeen.has(sourceUrl)) continue;
       sourceSeen.add(sourceUrl);
       const directUrl = allowedDestinationUrl(sourceUrl, platform, targetType);
-      if (directUrl && (isPlatformScopedQuery(query) || topicMatches(relevanceQuery, item.title, item.description)) && !directSeen.has(directUrl)) {
+      if (directUrl && topicMatches(relevanceQuery, item.title, item.description) && !directSeen.has(directUrl)) {
         directSeen.add(directUrl);
         directResults.push({
           title: String(item.title || directUrl).slice(0, 240),
@@ -709,7 +775,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
 
     for (const rawUrl of candidates) {
       const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
-      if (!canonical || !(isPlatformScopedQuery(query) || topicMatches(relevanceQuery, entry.source.title, entry.source.description)) || directSeen.has(canonical)) continue;
+      if (!canonical || !topicMatches(relevanceQuery, entry.source.title, entry.source.description) || directSeen.has(canonical)) continue;
       directSeen.add(canonical);
       directResults.push({
         title: entry.source.title + " — " + new URL(canonical).pathname.replace(/\/+$/, ""),
@@ -723,10 +789,17 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     // Public search engines often return directory/article pages rather than
     // the social destination URL itself. Inspect a small number of relevant
     // pages and extract only links matching the requested network and type.
+    // Apply the selected platform/type restriction to fallback web indexes too.
+    // Without this, the fallback engines return broad articles (for example,
+    // gym directories) that cannot satisfy a request for actual social profiles.
+    const platformScope = SEARCH_SCOPES[platform + ":" + targetType] || "";
+    const fallbackQuery = platformScope && !isPlatformScopedQuery(query)
+      ? (platformScope + " " + query).trim()
+      : query;
     const providers = ["google", "bing", "jina-google", "jina-brave", "searxng"];
     const fallbackBatches = await Promise.all(providers.map(async function (provider) {
       try {
-        const pageResults = await fetchFallbackSearchPage(provider, query);
+        const pageResults = await fetchFallbackSearchPage(provider, fallbackQuery);
         if (Array.isArray(diagnostics)) diagnostics.push({
           provider: provider, status: "ok", result_count: pageResults.length,
           samples: pageResults.slice(0, 5).map(function (item) {
@@ -744,7 +817,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     for (const pageResults of fallbackBatches) {
       for (const item of pageResults) {
         const canonical = allowedDestinationUrl(item.url, platform, targetType);
-        if (canonical && (isPlatformScopedQuery(query) || topicMatches(relevanceQuery, item.title, item.snippet)) && !directSeen.has(canonical)) {
+        if (canonical && topicMatches(relevanceQuery, item.title, item.snippet) && !directSeen.has(canonical)) {
           directSeen.add(canonical);
           directResults.push({ title: String(item.title || canonical).slice(0, 240), url: canonical, snippet: String(item.snippet || "").slice(0, 600) });
         } else if (!canonical && topicMatches(relevanceQuery, item.title, item.snippet)) {
@@ -945,6 +1018,9 @@ export default {
         for (const item of rawResults) {
           const safeUrl = allowedDestinationUrl(item.url, platform, targetType);
           if (!safeUrl || seen.has(safeUrl)) continue;
+          // A platform/domain match alone is not enough: require the requested
+          // topic (or a curated related term) in the result title/snippet.
+          if (!topicMatches(query, item.title, item.snippet)) continue;
           seen.add(safeUrl);
           results.push({
             title: item.title.slice(0, 240),
@@ -1012,6 +1088,57 @@ export default {
         }
       }
 
+      let topicExpanded = false;
+      const relatedTopicQuery = buildRelatedTopicQuery(query);
+      if (relatedTopicQuery && results.length === 0) {
+        const relatedSearchQuery = [
+          scope,
+          relatedTopicQuery,
+          location && !locationRelaxed ? location : ""
+        ].filter(Boolean).join(" ") + (platform === "facebook" && targetType === "page" ? " -site:facebook.com/groups" : "");
+        rawResults = await searchPublicWeb(
+          relatedSearchQuery,
+          candidateLimit,
+          platform,
+          targetType,
+          query,
+          providerAttempts,
+          true
+        );
+        const relatedResults = collect(rawResults);
+        const known = new Set(results.map(function (item) { return item.url; }));
+        for (const item of relatedResults) {
+          if (!known.has(item.url)) {
+            results.push(item);
+            known.add(item.url);
+            topicExpanded = true;
+          }
+          if (results.length >= requestedLimit) break;
+        }
+        if (results.length < requestedLimit && location && !locationRelaxed) {
+          rawResults = await searchPublicWeb(
+            [scope, relatedTopicQuery].filter(Boolean).join(" ") +
+              (platform === "facebook" && targetType === "page" ? " -site:facebook.com/groups" : ""),
+            candidateLimit,
+            platform,
+            targetType,
+            query,
+            providerAttempts,
+            true
+          );
+          const broaderRelated = collect(rawResults);
+          for (const item of broaderRelated) {
+            if (!known.has(item.url)) {
+              results.push(item);
+              known.add(item.url);
+              topicExpanded = true;
+            }
+            if (results.length >= requestedLimit) break;
+          }
+          if (topicExpanded) locationRelaxed = true;
+        }
+      }
+
       const searchSources = summarizeSearchSources(providerAttempts);
       if (!results.length && searchSources.available_count === 0) {
         return responseJson({
@@ -1028,6 +1155,7 @@ export default {
         query: query,
         location: location,
         location_relaxed: locationRelaxed,
+        topic_expanded: topicExpanded,
         platform: platform,
         type: targetType,
         source: searchSources.providers.filter(function (item) { return item.successful_calls > 0; }).map(function (item) { return item.provider; }).join(", "),
