@@ -388,44 +388,54 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
   const addIfRelevant = function (rawUrl, evidence) {
     let resolved = "";
     try { resolved = new URL(unwrapSearchUrl(rawUrl), baseUrl || "https://example.com").href; } catch (_) { return; }
-    // Do not treat a topic-looking handle alone as proof: generic brand
-    // accounts often have broad names (for example @education_com). The
-    // destination's visible label or nearby contextual text must qualify it.
-    const canonicalEvidence = String(evidence || "");
-    if (!topicMatches(topicQuery, canonicalEvidence, "") || seen.has(resolved)) return;
+    const text = stripMarkup(String(evidence || ""));
+    if (!topicMatches(topicQuery, text, "") || seen.has(resolved)) return;
     seen.add(resolved);
     results.push(resolved);
   };
 
-  // Only accept a social link when its own label or account slug identifies
-  // the requested topic. The directory page's title alone is not evidence:
-  // generic header/footer social icons are common false positives.
-  for (const match of source.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)) {
+  // Directory cards often put a social URL in an icon while the account
+  // name and description sit beside it. Match against the nearest bounded
+  // listing block, not just the icon label and never the whole page.
+  for ( (const match of source.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)) {
     const attrs = match[1] || "";
     const hrefMatch = attrs.match(/\bhref\s*=\s*(["'])(.*?)\1/i);
     if (!hrefMatch) continue;
     const label = [
-      stripMarkup(match[2]),
-      getAttribute(attrs, "title"),
-      getAttribute(attrs, "aria-label"),
-      getAttribute(attrs, "alt")
+      stripMarkup(match[2]), getAttribute(attrs, "title"),
+      getAttribute(attrs, "aria-label"), getAttribute(attrs, "alt")
     ].filter(Boolean).join(" ");
-    addIfRelevant(decodeEntities(hrefMatch[2]), label);
+    const before = source.slice(0, match.index);
+    const containers = Array.from(before.matchAll(/<(li|article|section|div)\b[^>]*>/gi));
+    let evidence = label;
+    for (let i = containers.length - 1; i >= 0; i--) {
+      const container = containers[i];
+      const tag = container[1].toLowerCase();
+      const tail = source.slice(container.index);
+      const close = new RegExp("</" + tag + "\\s*>", "i").exec(tail);
+      if (!close) continue;
+      const block = tail.slice(0, close.index + close[0].length);
+      const cardLike = tag === "li" || tag === "article" || tag === "section" ||
+        /class\s*=\s*["'][^"']*(?:card|item|result|listing|entry|profile|channel|group)[^"']*["']/i.test(container[0]);
+      if (cardLike && block.length <= 12000) {
+        evidence = stripMarkup(block);
+        break;
+      }
+    }
+    addIfRelevant(decodeEntities(hrefMatch[2]), evidence);
   }
 
-  // Reader/context text may contain bare URLs instead of anchors. For
-  // HTML pages, rely exclusively on each anchor's own label; scanning around
-  // href attributes would accidentally borrow unrelated page-heading text.
+  // Plain-text directory extracts have no anchor structure; use only a
+  // short local window around each URL as evidence.
   if (!/<a\b/i.test(source)) {
     for (const match of source.matchAll(/https?:\/\/[^\s<>"')\]]+/g)) {
       const raw = match[0].replace(/[.,;:!?]+$/g, "");
-      const nearby = stripMarkup(source.slice(Math.max(0, match.index - 180), Math.min(source.length, match.index + raw.length + 180)));
+      const nearby = stripMarkup(source.slice(Math.max(0, match.index - 220), Math.min(source.length, match.index + raw.length + 220)));
       addIfRelevant(raw, nearby);
     }
   }
   return results;
 }
-
 function extractGoogleResults(html) {
   const source = String(html || "");
   if (/\/sorry\/|unusual traffic|captcha/i.test(source)) throw new Error("Google search challenged this request");
