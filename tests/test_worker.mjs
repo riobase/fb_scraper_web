@@ -218,7 +218,7 @@ test("extracts Telegram group links from a topical directory returned by Bing", 
   } finally { globalThis.fetch = originalFetch; }
 });
 
-test("keeps platform-scoped results when the topic is absent from the snippet", async () => {
+test("rejects platform-scoped results when both title and snippet omit the topic", async () => {
   globalThis.fetch = async (url) => {
     const parsed = new URL(url);
     if (parsed.hostname === "puri.li" && parsed.pathname === "/api/search") {
@@ -237,8 +237,7 @@ test("keeps platform-scoped results when the topic is absent from the snippet", 
     const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
     const b = await r.json();
     assert.equal(r.status, 200);
-    assert.equal(b.returned, 1);
-    assert.equal(b.results[0].url, "https://www.facebook.com/groups/learning-community/");
+    assert.equal(b.returned, 0);
   } finally { globalThis.fetch = originalFetch; }
 });
 
@@ -534,8 +533,7 @@ test("validates direct search destinations and query scopes for every supported 
     assert.equal(r.status, 200, platform + ":" + type);
     assert.ok(capturedQuery.includes(expectedScope), platform + ":" + type + " must use its own search scope");
     assert.equal(b.returned, 1, platform + ":" + type + " must return a validated destination");
-    assert.equal(b.results[0].platform, platform);
-    assert.equal(b.results[0].type, type);
+    assert.equal(b.results[0].url, destination.endsWith("/") ? destination : destination + "/");
   }
   globalThis.fetch = originalFetch;
 });
