@@ -811,8 +811,10 @@ function extractTikTokLeaderboard(value, baseUrl, topicQuery) {
   const countForHandle = function (cardText, handle) {
     const explicit = parseAudienceCount(cardText);
     if (explicit !== null) return explicit;
-    const escaped = String(handle || "").replace(/[.]/g, "\\.");
-    const match = String(cardText || "").match(new RegExp("@" + escaped + "\\s+([\\d][\\d,.]*)\\s*(k|m|b)?\\b", "i"));
+    const text = String(cardText || "");
+    const handleIndex = text.toLowerCase().indexOf("@" + String(handle || "").toLowerCase());
+    const afterHandle = handleIndex >= 0 ? text.slice(handleIndex + String(handle).length + 1) : text;
+    const match = afterHandle.match(/\b([\d][\d,.]*)\s*(k|m|b)\b/i);
     if (!match) return null;
     const amount = Number(match[1].replace(/,/g, ""));
     const suffix = String(match[2] || "").toLowerCase();
@@ -826,8 +828,12 @@ function extractTikTokLeaderboard(value, baseUrl, topicQuery) {
     if (!/^[A-Za-z0-9._]{2,24}$/.test(handle)) return;
     const canonical = "https://www.tiktok.com/@" + handle;
     if (seen.has(canonical)) return;
-    const title = stripMarkup(preferredTitle || card.title || ("@" + handle));
+    const preferred = stripMarkup(preferredTitle || "");
+    const generic = /^(?:more profile data|view|view \\u2192|view profile|profile|open|follow)$/i.test(preferred);
     const snippet = stripMarkup(card.text || "");
+    const afterHandle = snippet.toLowerCase().split("@" + handle.toLowerCase())[1] || "";
+    const nameBeforeMetric = afterHandle.split(/\\b[\\d][\\d,.]*\\s*(?:k|m|b)\\b/i)[0].trim();
+    const title = stripMarkup((!generic && preferred) || card.title || nameBeforeMetric || preferred || ("@" + handle));
     if (!topicMatches(topicQuery, title, snippet)) return;
     seen.add(canonical);
     results.push({
@@ -911,6 +917,7 @@ async function fetchNicheDirectoryResults(topic, platform, targetType, limit, di
       const rawUrl = typeof candidate === "string" ? candidate : candidate.url;
       const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
       if (!canonical || seen.has(canonical)) continue;
+      if (platform === "telegram" && /\\/DirectoryTGApp$/i.test(new URL(canonical).pathname)) continue;
       seen.add(canonical);
       results.push({
         title: (candidate && candidate.title) || canonical,
@@ -1730,7 +1737,7 @@ export default {
 
     try {
       const candidateLimit = Math.min(300, requestedLimit * 3);
-function telegramResultMatchesType(item, targetType) {
+function telegramResultMatchesType(item, targetType, topicQuery) {
   const title = String(item && item.title || "");
   const snippet = String(item && item.snippet || "");
   const combined = (title + " " + snippet).toLowerCase();
@@ -1738,6 +1745,13 @@ function telegramResultMatchesType(item, targetType) {
   if (targetType === "group") {
     if (/\b(?:subscribers?|broadcast channel)\b/i.test(combined) && !/\bgroup\b/i.test(titleText)) return false;
     if (/\bchannel\b/i.test(titleText) && !/\bgroup\b/i.test(titleText)) return false;
+    // Avoid entertainment titles and financial signal rooms that merely
+    // contain "education" without being an education community.
+    if (/\bsex education\b/i.test(combined) &&
+        !/\b(?:teacher|school|lesson|student|study|course|classroom|learning)\b/i.test(combined) &&
+        !/\bsex education\b/i.test(String(topicQuery || ""))) return false;
+    if (/\b(?:trading signals?|forex signals?|crypto signals?|binary options?|investment signals?)\b/i.test(combined) &&
+        !/\b(?:teacher|school|lesson|student|study|course|classroom|learning|tutorial)\b/i.test(combined)) return false;
   }
   if (targetType === "channel") {
     if (/\bgroup\b/i.test(titleText) && !/\bchannel\b/i.test(titleText)) return false;
@@ -1751,7 +1765,7 @@ function telegramResultMatchesType(item, targetType) {
         for (const item of rawResults) {
           const safeUrl = allowedDestinationUrl(item.url, platform, targetType);
           if (!safeUrl || seen.has(safeUrl)) continue;
-          if (platform === "telegram" && !telegramResultMatchesType(item, targetType)) continue;
+          if (platform === "telegram" && !telegramResultMatchesType(item, targetType, query)) continue;
           seen.add(safeUrl);
           results.push({
             title: String(item.title || safeUrl).slice(0, 240),
