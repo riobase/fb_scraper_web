@@ -66,7 +66,7 @@ function stripMarkup(value) {
 }
 
 function getAttribute(tag, name) {
-  const match = String(tag || "").match(new RegExp(name + "\s*=\s*(['\"])(.*?)\\1", "i"));
+  const match = String(tag || "").match(new RegExp("(?:^|\\s)" + name + "\\s*=\\s*(['\"])(.*?)\\1", "i"));
   return match ? decodeEntities(match[2]) : "";
 }
 
