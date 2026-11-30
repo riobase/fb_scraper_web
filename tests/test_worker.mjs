@@ -1040,3 +1040,68 @@ test("filters Telegram channels and post-feed URLs out of public group results",
     assert.match(b.results[0].title, /group/i);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test("extracts TikTok profiles and follower counts from creator leaderboard profile cards", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li") return json([]);
+    if (parsed.hostname === "www.bing.com") {
+      return new Response('<rss version="2.0"><channel></channel></rss>', {
+        status: 200, headers: { "content-type": "application/rss+xml" }
+      });
+    }
+    if (parsed.hostname === "iqfluence.io") {
+      return new Response(
+        '<html><article class="creator-card"><h3>Teacher One</h3><a href="/creator/profile?creator=teacherone">@teacherone</a><p>International teacher and educator sharing classroom lessons · 1.2M followers</p></article><article class="creator-card"><h3>Teacher Two</h3><a href="/creator/profile?creator=teachertwo">@teachertwo</a><p>Math teacher providing learning resources · 250K followers</p></article></html>',
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (parsed.hostname === "www.buzzlytics.com" || parsed.hostname === "www.tokportal.com") {
+      return new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=education&platform=tiktok&type=profile&limit=2",
+      origin
+    ));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 2);
+    assert.equal(b.results[0].url, "https://www.tiktok.com/@teacherone");
+    assert.equal(b.results[0].audience_count, 1200000);
+    assert.equal(b.results[1].audience_count, 250000);
+    assert.equal(b.ranking.follower_counts_used, true);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("accepts a topic match in a profile snippet when the display name has no topic word", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li" && parsed.pathname === "/api/search") {
+      return json([{
+        title: "Creator profile",
+        url: "https://www.tiktok.com/@mathteacher",
+        description: "A classroom teacher sharing mathematics lessons and learning resources."
+      }]);
+    }
+    if (parsed.hostname === "www.bing.com") {
+      return new Response('<rss version="2.0"><channel></channel></rss>', {
+        status: 200, headers: { "content-type": "application/rss+xml" }
+      });
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=education&platform=tiktok&type=profile&limit=1",
+      origin
+    ));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://www.tiktok.com/@mathteacher");
+  } finally { globalThis.fetch = originalFetch; }
+});
