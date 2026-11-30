@@ -34,10 +34,10 @@ test("Facebook group search uses Purili and filters unrelated URLs", async () =>
     const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=facebook&type=group&limit=10", origin));
     const b = await r.json();
     assert.equal(r.status, 200);
-    assert.equal(captured.hostname, "puri.li");
-    assert.equal(captured.pathname, "/api/search");
-    assert.match(captured.searchParams.get("q"), /site:facebook\.com\/groups \(education OR learn OR learning OR school OR schools OR teacher OR teaching OR tech OR technology\)/);
-    assert.equal(captured.searchParams.get("page"), "1");
+    assert.ok(capturedQueries.some((item) => /site:facebook\\.com\\/groups/.test(item.searchParams.get("q") || "")));
+    assert.ok(capturedQueries.some((item) => /education public Facebook groups/i.test(item.searchParams.get("q") || "")));
+    assert.ok(capturedQueries.every((item) => item.hostname === "puri.li" && item.pathname === "/api/search"));
+    assert.equal(capturedQueries[0].searchParams.get("page"), "1");
     assert.equal(b.returned, 1);
     assert.equal(b.results[0].title, "Education Hub");
     assert.equal(b.results[0].url, "https://www.facebook.com/groups/education-hub/");
