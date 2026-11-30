@@ -18,12 +18,12 @@ test("status reports Purili as the public search provider and preserves CORS", a
 });
 
 test("Facebook group search uses Purili and filters unrelated URLs", async () => {
-  let captured;
+  const capturedQueries = [];
   globalThis.fetch = async (url) => {
     const parsed = new URL(url);
     if (parsed.pathname === "/api/context") return new Response(JSON.stringify({ content: "" }), { status: 200 });
     if (parsed.hostname !== "puri.li") return new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } });
-    captured = parsed;
+    capturedQueries.push(parsed);
     return json([
       { title: "Education Hub", url: "https://www.facebook.com/groups/education-hub", description: "Public education group." },
       { title: "Education page", url: "https://www.facebook.com/education-page" },
@@ -60,9 +60,8 @@ test("search paginates through Purili when hasNext is true", async () => {
     const r = await worker.fetch(new Request("https://worker.example/api/discover?q=education&platform=tiktok&type=profile&limit=10", origin));
     const b = await r.json();
     assert.equal(r.status, 200);
-    // Exact-topic search paginates first; the related-topic pass then
-    // independently paginates the expanded query.
-    assert.deepEqual(pages, [1, 2, 1, 2]);
+    // Exact-topic, related-topic, and natural-language passes each paginate.
+    assert.deepEqual(pages, [1, 2, 1, 2, 1, 2]);
     assert.equal(b.returned, 1);
     assert.equal(b.results[0].url, "https://www.tiktok.com/@educator");
   } finally { globalThis.fetch = originalFetch; }
@@ -431,11 +430,11 @@ test("accepts site-scoped destination results across every supported platform", 
     ["pinterest", "board", "https://www.pinterest.com/openprofile/resources", "site:pinterest.com"]
   ];
   for (const [platform, type, destination, scope] of cases) {
-    let requestedQuery = "";
+    const requestedQueries = [];
     globalThis.fetch = async (url) => {
       const parsed = new URL(url);
       if (parsed.hostname === "puri.li" && parsed.pathname === "/api/search") {
-        requestedQuery = parsed.searchParams.get("q") || "";
+        requestedQueries.push(parsed.searchParams.get("q") || "");
         return json([{
           title: "Public destination",
           url: destination,
@@ -451,7 +450,7 @@ test("accepts site-scoped destination results across every supported platform", 
     ));
     const payload = await response.json();
     assert.equal(response.status, 200, platform + ":" + type);
-    assert.ok(requestedQuery.includes(scope), platform + ":" + type + " must send its own site scope");
+    assert.ok(requestedQueries.some((query) => query.includes(scope)), platform + ":" + type + " must send its own site scope");
     assert.equal(payload.returned, 1, platform + ":" + type + " should accept a URL returned by its site-scoped query");
   }
   globalThis.fetch = originalFetch;
