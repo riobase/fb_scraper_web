@@ -68,7 +68,7 @@ jobs:
           const lines = ["## Live social destination search: education", "", "| Destination | HTTP | Real destinations returned | Unavailable providers |", "|---|---:|---:|---|"];
           for (const target of targets) {
             const params = new URLSearchParams({
-              q: target.q || "education", platform: target.platform, type: target.type, limit: "20"
+              q: target.q || "education", platform: target.platform, type: target.type, limit: "2"
             });
             const controller = new AbortController();
             const timeout = setTimeout(() => controller.abort(), 45000);
