@@ -898,3 +898,40 @@ test("education relevance includes university and campus directory evidence", as
     assert.equal(b.results[0].url, "https://www.instagram.com/northcampus/");
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test("parses DuckDuckGo result anchors and extracts platform profiles", async () => {
+  const called = [];
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    called.push(parsed.hostname);
+    if (parsed.hostname === "puri.li") return json([]);
+    if (parsed.hostname === "www.bing.com") {
+      return new Response("blocked", { status: 503 });
+    }
+    if (parsed.hostname === "html.duckduckgo.com") {
+      return new Response(
+        '<html><a class="result__a" href="https://www.instagram.com/educatorprofile/">Education Educator Profile</a><div class="result__snippet">Education learning and teaching tips.</div></html>',
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (parsed.hostname === "www.google.com" || parsed.hostname === "r.jina.ai" ||
+        parsed.hostname === "search.jeremyh.xyz" || parsed.hostname === "shrt.win" ||
+        parsed.hostname === "searx.ononoki.org") {
+      return new Response("blocked", { status: 503 });
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=education&platform=instagram&type=profile&limit=1",
+      origin
+    ));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://www.instagram.com/educatorprofile/");
+    assert.ok(called.includes("html.duckduckgo.com"));
+    assert.ok(b.search_sources.providers.some((item) => item.provider === "duckduckgo" && item.successful_calls > 0));
+  } finally { globalThis.fetch = originalFetch; }
+});
