@@ -431,13 +431,13 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
   // Inspect no more than a few hundred anchors and only a fixed-size window
   // around each one. The previous implementation rescanned the entire page
   // prefix for every anchor (quadratic work on large directory pages).
-  const anchorPattern = /<a\\b([^>]*)>([\\s\\S]*?)<\\/a\\s*>/gi;
+  const anchorPattern = /<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi;
   let match;
   let inspected = 0;
   while ((match = anchorPattern.exec(source)) !== null && inspected < MAX_DIRECTORY_ANCHORS) {
     inspected += 1;
     const attrs = match[1] || "";
-    const hrefMatch = attrs.match(/\\bhref\\s*=\\s*(["'])(.*?)\\1/i);
+    const hrefMatch = attrs.match(/\bhref\s*=\s*(["'])(.*?)\1/i);
     if (!hrefMatch) continue;
     const label = [
       stripMarkup(match[2]), getAttribute(attrs, "title"),
@@ -457,7 +457,7 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
       const openIndex = lowerBefore.lastIndexOf("<" + tag);
       if (openIndex < 0) continue;
       const nextChar = lowerBefore[openIndex + tag.length + 1] || "";
-      if (nextChar && !/[\\s>]/.test(nextChar)) continue;
+      if (nextChar && !/[\s>]/.test(nextChar)) continue;
       const closeBefore = lowerBefore.lastIndexOf("</" + tag);
       if (openIndex <= closeBefore) continue;
       const absoluteStart = windowStart + openIndex;
@@ -465,7 +465,7 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
       if (openEnd < 0 || openEnd - absoluteStart > 1200) continue;
       const openingTag = source.slice(absoluteStart, openEnd + 1);
       const cardLike = tag === "li" || tag === "article" || tag === "section" ||
-        /class\\s*=\\s*(["'])[^"']*(?:card|item|result|listing|entry|profile|channel|group)[^"']*\\1/i.test(openingTag);
+        /class\s*=\s*(["'])[^"']*(?:card|item|result|listing|entry|profile|channel|group)[^"']*\1/i.test(openingTag);
       if (!cardLike || absoluteStart < bestStart) continue;
       const closeStart = lowerSource.indexOf("</" + tag, anchorEnd);
       if (closeStart < 0 || closeStart - absoluteStart > MAX_CARD_CONTEXT_CHARS) continue;
@@ -483,8 +483,8 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
 
   // Plain-text directory extracts have no anchor structure; use only a short
   // local window and the same bounded input limit.
-  if (!/<a\\b/i.test(source)) {
-    const urlPattern = /https?:\\/\\/[^\\s<>"')\\]]+/g;
+  if (!/<a\b/i.test(source)) {
+    const urlPattern = /https?:\/\/[^\s<>"')\]]+/g;
     let urlMatch;
     let plainCount = 0;
     while ((urlMatch = urlPattern.exec(source)) !== null && plainCount < MAX_DIRECTORY_ANCHORS) {
