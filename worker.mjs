@@ -829,11 +829,11 @@ function extractTikTokLeaderboard(value, baseUrl, topicQuery) {
     const canonical = "https://www.tiktok.com/@" + handle;
     if (seen.has(canonical)) return;
     const preferred = stripMarkup(preferredTitle || "");
-    const generic = /^(?:more profile data|view|view \\u2192|view profile|profile|open|follow)$/i.test(preferred);
+    const generic = /^(?:more profile data|view|view \\u2192|view profile|profile|open|follow)$/i.test(preferred) || /^@[A-Za-z0-9._]+$/.test(preferred);
     const snippet = stripMarkup(card.text || "");
     const afterHandle = snippet.toLowerCase().split("@" + handle.toLowerCase())[1] || "";
     const nameBeforeMetric = afterHandle.split(/\\b[\\d][\\d,.]*\\s*(?:k|m|b)\\b/i)[0].trim();
-    const title = stripMarkup((!generic && preferred) || card.title || nameBeforeMetric || preferred || ("@" + handle));
+    const title = stripMarkup((generic && card.title) || (!generic && preferred) || card.title || nameBeforeMetric || preferred || ("@" + handle));
     if (!topicMatches(topicQuery, title, snippet)) return;
     seen.add(canonical);
     results.push({
