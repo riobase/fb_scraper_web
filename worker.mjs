@@ -143,7 +143,7 @@ function topicMatches(query, title, description) {
     if (text.includes(term)) return true;
     // Stems and closely related terms keep topic matching useful across wording.
     if (term.length >= 7 && text.includes(term.slice(0, 5))) return true;
-    if (term === "education") return /educat|teacher|school|classroom|learn|academic|teach|\btech\b|technology/i.test(text);
+    if (term === "education") return /educat|teacher|school|classroom|learn|academic|teach|\btech\b|technology|college|universit|student|faculty|professor|campus|tutor|lesson|coursework/i.test(text);
     return false;
   };
   const titleMatches = terms.filter(function (term) { return matchesTerm(titleText, term); }).length;
