@@ -831,10 +831,17 @@ function extractTikTokLeaderboard(value, baseUrl, topicQuery) {
     const preferred = stripMarkup(preferredTitle || "");
     const snippet = stripMarkup(card.text || "");
     const rawCardTitle = stripMarkup(card.title || "");
-    const cardTitle = /^(?:more profile data|view|profile|open|follow)$/i.test(rawCardTitle) ? "" : rawCardTitle;
-    const afterHandle = snippet.toLowerCase().split("@" + handle.toLowerCase())[1] || "";
+    const isGenericLabel = function (value) {
+      return /^(?:more profile data|view(?:\\s.*)?|profile|open|follow)$/i.test(String(value || "").trim());
+    };
+    const cardTitle = isGenericLabel(rawCardTitle) ? "" : rawCardTitle;
+    const preferredTitleClean = isGenericLabel(preferred) || /^@[A-Za-z0-9._]+$/.test(preferred) ? "" : preferred;
+    const handleIndex = snippet.toLowerCase().indexOf("@" + handle.toLowerCase());
+    const beforeHandle = handleIndex >= 0 ? snippet.slice(0, handleIndex).trim() : "";
+    const afterHandle = handleIndex >= 0 ? snippet.slice(handleIndex + handle.length + 1).trim() : "";
     const nameBeforeMetric = afterHandle.split(/\b[\d][\d,.]*\s*(?:k|m|b)\b/i)[0].trim();
-    const title = stripMarkup(cardTitle || nameBeforeMetric || preferred || ("@" + handle));
+    const titleCandidate = cardTitle || beforeHandle || nameBeforeMetric || preferredTitleClean || ("@" + handle);
+    const title = stripMarkup(titleCandidate);
     if (!topicMatches(topicQuery, title, snippet)) return;
     seen.add(canonical);
     results.push({
