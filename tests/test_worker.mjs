@@ -711,3 +711,107 @@ test("extracts social icon links using their own directory card context", async 
     assert.equal(b.results[0].url, "https://www.instagram.com/educommunity/");
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test("continues discovery when an exact platform search returns fewer than requested", async () => {
+  const queries = [];
+  const responses = [
+    [{ title: "Fitness Training Community", url: "https://www.instagram.com/fitcommunity/", description: "Fitness training and workout advice." }],
+    [{ title: "Fitness Coach Network", url: "https://www.instagram.com/fitcoachnetwork/", description: "Fitness coaches sharing training content." }]
+  ];
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li" && parsed.pathname === "/api/search") {
+      const query = parsed.searchParams.get("q") || "";
+      queries.push(query);
+      return json(responses.shift() || []);
+    }
+    if (parsed.hostname === "www.bing.com") {
+      return new Response('<rss version="2.0"><channel></channel></rss>', {
+        status: 200, headers: { "content-type": "application/rss+xml" }
+      });
+    }
+    if (parsed.hostname === "www.google.com" || parsed.hostname === "duckduckgo.com" ||
+        parsed.hostname === "r.jina.ai" || parsed.hostname === "search.jeremyh.xyz" ||
+        parsed.hostname === "shrt.win" || parsed.hostname === "searx.ononoki.org") {
+      return new Response("blocked", { status: 503 });
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=fitness&platform=instagram&type=profile&limit=2",
+      origin
+    ));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 2);
+    assert.equal(queries.length >= 2, true);
+    assert.match(queries[0], /site:instagram\.com fitness/i);
+    assert.match(queries[1], /fitness instagram/i);
+    assert.deepEqual(
+      b.results.map((item) => item.url).sort(),
+      ["https://www.instagram.com/fitcommunity/", "https://www.instagram.com/fitcoachnetwork/"].sort()
+    );
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("ranks relevant public profiles by verified follower counts when supplied", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li" && parsed.pathname === "/api/search") {
+      return json([
+        { title: "Fitness creator 250K followers", url: "https://www.instagram.com/fitnesssmall/", description: "Fitness workouts and healthy routines." },
+        { title: "Fitness creator 1.2M followers", url: "https://www.instagram.com/fitnesslarge/", description: "Fitness workouts and healthy routines." }
+      ]);
+    }
+    if (parsed.hostname === "www.bing.com") {
+      return new Response('<rss version="2.0"><channel></channel></rss>', {
+        status: 200, headers: { "content-type": "application/rss+xml" }
+      });
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=fitness&platform=instagram&type=profile&limit=2",
+      origin
+    ));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 2);
+    assert.equal(b.ranking.follower_counts_used, true);
+    assert.equal(b.results[0].url, "https://www.instagram.com/fitnesslarge/");
+    assert.equal(b.results[0].audience_count, 1200000);
+    assert.equal(b.results[0].audience_label, "followers");
+    assert.equal(b.results[1].audience_count, 250000);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("preserves distinct profile URLs even when account display names are identical", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li" && parsed.pathname === "/api/search") {
+      return json([
+        { title: "Education Hub", url: "https://www.instagram.com/educationhubone/", description: "Education resources and teachers." },
+        { title: "Education Hub", url: "https://www.instagram.com/educationhubtwo/", description: "Education resources for students." }
+      ]);
+    }
+    if (parsed.hostname === "www.bing.com") {
+      return new Response('<rss version="2.0"><channel></channel></rss>', {
+        status: 200, headers: { "content-type": "application/rss+xml" }
+      });
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=education&platform=instagram&type=profile&limit=2",
+      origin
+    ));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 2);
+    assert.equal(new Set(b.results.map(item => item.url)).size, 2);
+  } finally { globalThis.fetch = originalFetch; }
+});
