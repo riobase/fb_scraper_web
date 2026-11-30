@@ -1204,8 +1204,8 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
   // A single exact page per pass keeps broad multi-pass searches inside
   // Cloudflare's per-invocation subrequest budget.
   const maxPages = limit > 100
-    ? Math.min(5, Math.max(1, Math.ceil(limit / 60)))
-    : 1;
+    ? Math.min(6, Math.max(1, Math.ceil(limit / 40)))
+    : limit > 25 ? 2 : 1;
 
   for (let page = 1; page <= maxPages && sourcePages.length < limit; page++) {
     let payload;
@@ -1352,8 +1352,8 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     // the social destination URL itself. Inspect a small number of relevant
     // pages and extract only links matching the requested network and type.
     const providers = isPlatformScopedQuery(query)
-      ? ["duckduckgo"]
-      : ["duckduckgo", "bing"];
+      ? ["duckduckgo", "google", "jina-google", "jina-brave", "searxng"]
+      : ["duckduckgo", "bing", "google", "jina-google", "jina-brave", "searxng"];
     const fallbackDirectoryPages = [];
     const fallbackDirectorySeen = new Set();
     for (const provider of providers) {
@@ -1427,7 +1427,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
       if (directResults.length >= limit) break;
     }
   }
-  if (false && allowFallback !== false && directResults.length < limit && platform === "facebook" && targetType === "group") {
+  if (allowFallback !== false && directResults.length < limit && platform === "facebook" && targetType === "group") {
     const redditResults = await fetchRedditDestinationResults(relevanceQuery, platform, targetType, limit - directResults.length, diagnostics);
     for (const item of redditResults) {
       if (directSeen.has(item.url)) continue;
@@ -1436,7 +1436,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
       if (directResults.length >= limit) break;
     }
   }
-  if (false && allowFallback !== false && directResults.length < limit && platform === "facebook") {
+  if (allowFallback !== false && directResults.length < limit && platform === "facebook") {
     const facebookResults = await fetchFacebookPublicGroups(relevanceQuery, limit - directResults.length, diagnostics);
     for (const item of facebookResults) {
       if (directSeen.has(item.url)) continue;
