@@ -814,3 +814,87 @@ test("preserves distinct profile URLs even when account display names are identi
     assert.equal(new Set(b.results.map(item => item.url)).size, 2);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test("extracts public follower counts from topical directory cards and ranks highest first", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li" && parsed.pathname === "/api/search") {
+      return json([{
+        title: "Fitness Instagram creators directory",
+        url: "https://directory.example/fitness-creators",
+        description: "Fitness creator profiles ranked by audience."
+      }]);
+    }
+    if (parsed.hostname === "directory.example") {
+      return new Response(
+        '<html><article class="result-card"><h2>Fitness Coach Small</h2><p>Fitness training coach · 250K followers</p><a href="https://www.instagram.com/fitnesssmall/">Profile</a></article><article class="result-card"><h2>Fitness Coach Large</h2><p>Fitness training coach · 1.2M followers</p><a href="https://www.instagram.com/fitnesslarge/">Profile</a></article></html>',
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (parsed.hostname === "www.bing.com") {
+      return new Response('<rss version="2.0"><channel></channel></rss>', {
+        status: 200, headers: { "content-type": "application/rss+xml" }
+      });
+    }
+    if (parsed.hostname === "www.google.com" || parsed.hostname === "r.jina.ai" ||
+        parsed.hostname === "search.jeremyh.xyz" || parsed.hostname === "shrt.win" ||
+        parsed.hostname === "searx.ononoki.org") {
+      return new Response("blocked", { status: 503 });
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=fitness&platform=instagram&type=profile&limit=2",
+      origin
+    ));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 2);
+    assert.equal(b.ranking.follower_counts_used, true);
+    assert.equal(b.results[0].url, "https://www.instagram.com/fitnesslarge/");
+    assert.equal(b.results[0].audience_count, 1200000);
+    assert.equal(b.results[1].audience_count, 250000);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("education relevance includes university and campus directory evidence", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li" && parsed.pathname === "/api/search") {
+      return json([{
+        title: "University Instagram accounts",
+        url: "https://directory.example/universities",
+        description: "Official campus and faculty profiles."
+      }]);
+    }
+    if (parsed.hostname === "directory.example") {
+      return new Response(
+        '<html><article class="result-card"><h2>North Campus</h2><p>University faculty and student academic resources</p><a href="https://www.instagram.com/northcampus/">Profile</a></article></html>',
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (parsed.hostname === "www.bing.com") {
+      return new Response('<rss version="2.0"><channel></channel></rss>', {
+        status: 200, headers: { "content-type": "application/rss+xml" }
+      });
+    }
+    if (parsed.hostname === "www.google.com" || parsed.hostname === "r.jina.ai" ||
+        parsed.hostname === "search.jeremyh.xyz" || parsed.hostname === "shrt.win" ||
+        parsed.hostname === "searx.ononoki.org") {
+      return new Response("blocked", { status: 503 });
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=education&platform=instagram&type=profile&limit=1",
+      origin
+    ));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://www.instagram.com/northcampus/");
+  } finally { globalThis.fetch = originalFetch; }
+});
