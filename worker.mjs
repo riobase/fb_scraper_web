@@ -1050,7 +1050,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
       sourceSeen.add(sourceUrl);
       const directUrl = allowedDestinationUrl(sourceUrl, platform, targetType);
       if (directUrl && !directSeen.has(directUrl) &&
-          (!item.title && !item.description || topicMatches(relevanceQuery, item.title, item.description))) {
+          (!item.title && !item.description || isPlatformScopedQuery(query) || topicMatches(relevanceQuery, item.title, item.description))) {
         directSeen.add(directUrl);
         directResults.push({
           title: String(item.title || directUrl).slice(0, 240),
