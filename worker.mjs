@@ -811,10 +811,10 @@ function extractTikTokLeaderboard(value, baseUrl, topicQuery) {
   const countForHandle = function (cardText, handle) {
     const explicit = parseAudienceCount(cardText);
     if (explicit !== null) return explicit;
-    const text = String(cardText || "");
-    const handleIndex = text.toLowerCase().indexOf("@" + String(handle || "").toLowerCase());
-    const afterHandle = handleIndex >= 0 ? text.slice(handleIndex + String(handle).length + 1) : text;
-    const match = afterHandle.match(/\b([\d][\d,.]*)\s*(k|m|b)\b/i);
+    const escaped = String(handle || "").replace(/[.]/g, "\\.");
+    // Support both "@handle 252K" and "@handle Display Name 1.4M".
+    const expression = new RegExp("@" + escaped + "\\s+[^\\d\\n]{0,100}?([\\d][\\d,.]*)\\s*(k|m|b)\\b", "i");
+    const match = String(cardText || "").match(expression);
     if (!match) return null;
     const amount = Number(match[1].replace(/,/g, ""));
     const suffix = String(match[2] || "").toLowerCase();
@@ -832,15 +832,18 @@ function extractTikTokLeaderboard(value, baseUrl, topicQuery) {
     const snippet = stripMarkup(card.text || "");
     const rawCardTitle = stripMarkup(card.title || "");
     const isGenericLabel = function (value) {
-      return /^(?:more profile data|view(?:\\s.*)?|profile|open|follow)$/i.test(String(value || "").trim());
+      return /^(?:more profile data|view(?:\s.*)?|profile|open|follow)$/i.test(String(value || "").trim());
     };
     const cardTitle = isGenericLabel(rawCardTitle) ? "" : rawCardTitle;
     const preferredTitleClean = isGenericLabel(preferred) || /^@[A-Za-z0-9._]+$/.test(preferred) ? "" : preferred;
     const handleIndex = snippet.toLowerCase().indexOf("@" + handle.toLowerCase());
     const beforeHandle = handleIndex >= 0 ? snippet.slice(0, handleIndex).trim() : "";
     const afterHandle = handleIndex >= 0 ? snippet.slice(handleIndex + handle.length + 1).trim() : "";
+    // In rows such as "View → @teachermary Teacher Mary 1.4M", the CTA
+    // precedes the handle; the creator's display name follows it.
+    const beforeHandleClean = isGenericLabel(beforeHandle) ? "" : beforeHandle.replace(/^(?:\d+\s+)?(?:view|profile|open|follow)\b\s*/i, "").trim();
     const nameBeforeMetric = afterHandle.split(/\b[\d][\d,.]*\s*(?:k|m|b)\b/i)[0].trim();
-    const titleCandidate = cardTitle || beforeHandle || nameBeforeMetric || preferredTitleClean || ("@" + handle);
+    const titleCandidate = cardTitle || beforeHandleClean || nameBeforeMetric || preferredTitleClean || ("@" + handle);
     const title = stripMarkup(titleCandidate);
     if (!topicMatches(topicQuery, title, snippet)) return;
     seen.add(canonical);
