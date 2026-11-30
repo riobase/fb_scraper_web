@@ -149,7 +149,7 @@ function topicMatches(query, title, description) {
   const titleMatches = terms.filter(function (term) { return matchesTerm(titleText, term); }).length;
   const descriptionMatches = terms.filter(function (term) { return matchesTerm(descriptionText, term); }).length;
   const required = terms.length === 1 ? 1 : Math.min(2, Math.ceil(terms.length / 2));
-  return titleMatches >= required || (titleMatches > 0 && titleMatches + descriptionMatches >= required);
+  return titleMatches >= required || titleMatches + descriptionMatches >= required;
 }
 
 // Relevance is a ranking signal, not a hard eligibility filter. Public search
@@ -626,8 +626,9 @@ function nicheDirectorySources(topic, platform, targetType) {
   }
   if (platform === "tiktok") {
     return [
-      { provider: "Buzzlytics TikTok niche leaderboard", url: "https://www.buzzlytics.com/top/tiktok/" + slug, kind: "social" },
-      { provider: "TokPortal TikTok niche leaderboard", url: "https://www.tokportal.com/data/tiktok-top-accounts-by-niche/" + slug, kind: "social" }
+      { provider: "IQFluence TikTok topic creators", url: "https://iqfluence.io/public/top-influencers/" + slug + "-influencers", kind: "tiktok-leaderboard" },
+      { provider: "Buzzlytics TikTok niche leaderboard", url: "https://www.buzzlytics.com/top/tiktok/" + slug, kind: "tiktok-leaderboard" },
+      { provider: "TokPortal TikTok niche leaderboard", url: "https://www.tokportal.com/data/tiktok-top-accounts-by-niche/" + slug, kind: "tiktok-leaderboard" }
     ];
   }
   if (platform === "telegram" && (targetType === "group" || targetType === "channel")) {
@@ -635,9 +636,16 @@ function nicheDirectorySources(topic, platform, targetType) {
     const label = clean.split(/\s+/).map(function (word) {
       return word ? word.charAt(0).toUpperCase() + word.slice(1) : "";
     }).join(" ");
+    if (targetType === "group") {
+      return [
+        { provider: "DirectoryTG public groups", url: "https://directorytg.com/en/groups/" + slug, kind: "social" },
+        { provider: "Telegram public group directory", url: "https://www.telegram-groups.com/" + slug + "-telegram-groups/", kind: "social" },
+        { provider: "TeleGroups public group category", url: "https://telegroups.org/category/" + encodeURIComponent(label) + "?type=" + type, kind: "telegroups" }
+      ];
+    }
     return [
-      { provider: "TeleGroups public " + targetType + " category", url: "https://telegroups.org/category/" + encodeURIComponent(label) + "?type=" + type, kind: "telegroups" },
-      { provider: "Telegram public " + targetType + " directory", url: "https://www.telegram-groups.com/" + slug + "-telegram-groups/", kind: "social" }
+      { provider: "TeleGroups public channel category", url: "https://telegroups.org/category/" + encodeURIComponent(label) + "?type=" + type, kind: "telegroups" },
+      { provider: "Telegram public channel directory", url: "https://www.telegram-groups.com/" + slug + "-telegram-channels/", kind: "social" }
     ];
   }
   return [];
@@ -730,6 +738,117 @@ function extractTeleGroupsDirectory(value, baseUrl, topicQuery, targetType) {
   return results;
 }
 
+
+function extractBoundedCardText(source, position, maxChars) {
+  const limit = Math.min(Number(maxChars) || MAX_CARD_CONTEXT_CHARS, MAX_CARD_CONTEXT_CHARS);
+  const startWindow = Math.max(0, position - limit);
+  const lowerBefore = source.slice(startWindow, position).toLowerCase();
+  const lowerSource = source.toLowerCase();
+  let bestStart = -1;
+  let bestEnd = -1;
+  for (const tag of ["tr", "li", "article", "section", "div"]) {
+    const openIndex = lowerBefore.lastIndexOf("<" + tag);
+    if (openIndex < 0) continue;
+    const nextChar = lowerBefore[openIndex + tag.length + 1] || "";
+    if (nextChar && !/[\s>]/.test(nextChar)) continue;
+    if (openIndex <= lowerBefore.lastIndexOf("</" + tag)) continue;
+    const absoluteStart = startWindow + openIndex;
+    const openEnd = source.indexOf(">", absoluteStart);
+    if (openEnd < 0 || openEnd - absoluteStart > 1200) continue;
+    const openingTag = source.slice(absoluteStart, openEnd + 1);
+    const cardLike = tag !== "div" ||
+      /class\s*=\s*(["'])[^"']*(?:card|item|result|listing|entry|profile|creator|influencer|row)[^"']*\1/i.test(openingTag);
+    if (!cardLike || absoluteStart <= bestStart) continue;
+    const closeStart = lowerSource.indexOf("</" + tag, position);
+    if (closeStart < 0 || closeStart - absoluteStart > limit) continue;
+    const closeEnd = source.indexOf(">", closeStart);
+    if (closeEnd < 0) continue;
+    bestStart = absoluteStart;
+    bestEnd = closeEnd + 1;
+  }
+  if (bestStart >= 0 && bestEnd > bestStart) return stripMarkup(source.slice(bestStart, bestEnd));
+
+  const tail = source.slice(position, Math.min(source.length, position + Math.min(limit, 1000)));
+  const nextHeading = /<h[1-4]\b/i.exec(tail);
+  const nextClose = /<\/(?:tr|li|article|section|div)\s*>/i.exec(tail);
+  let end = tail.length;
+  if (nextHeading && nextHeading.index > 0) end = Math.min(end, nextHeading.index);
+  if (nextClose) end = Math.min(end, nextClose.index + nextClose[0].length);
+  return stripMarkup(tail.slice(0, end));
+}
+
+function extractTikTokLeaderboard(value, baseUrl, topicQuery) {
+  const source = decodeEntities(String(value || "").slice(0, MAX_DIRECTORY_HTML_BYTES));
+  const results = [];
+  const seen = new Set();
+  const add = function (handle, cardText, heading) {
+    handle = String(handle || "").replace(/^@/, "").trim();
+    if (!/^[A-Za-z0-9._]{2,24}$/.test(handle)) return;
+    const canonical = "https://www.tiktok.com/@" + handle;
+    if (seen.has(canonical)) return;
+    const title = stripMarkup(heading || "") || ("@" + handle);
+    const snippet = stripMarkup(cardText || "");
+    // The topic/category landing page is a trusted niche listing, but require
+    // profile-card evidence too; this prevents arbitrary social handles in a footer.
+    if (!topicMatches(topicQuery, title, snippet)) return;
+    seen.add(canonical);
+    results.push({
+      title: title.slice(0, 240),
+      url: canonical,
+      snippet: snippet.slice(0, 600),
+      audience_count: parseAudienceCount(snippet)
+    });
+  };
+
+  // Creator directories often link to their own analytics pages rather than
+  // directly to TikTok. Convert only their known profile URL patterns.
+  const anchorPattern = /<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi;
+  let anchor;
+  let inspected = 0;
+  while ((anchor = anchorPattern.exec(source)) !== null && inspected < MAX_DIRECTORY_ANCHORS) {
+    inspected += 1;
+    const href = getAttribute(anchor[1] || "", "href");
+    if (!href) continue;
+    let parsed;
+    try { parsed = new URL(href, baseUrl); } catch (_) { continue; }
+    const host = parsed.hostname.toLowerCase();
+    let handle = "";
+    if (host === "www.tokportal.com" || host === "tokportal.com") {
+      const match = parsed.pathname.match(/^\/tool\/tiktok-profile-analytics-checker\/([A-Za-z0-9._]{2,24})\/?$/i);
+      if (match) handle = match[1];
+    } else if (host === "www.buzzlytics.com" || host === "buzzlytics.com") {
+      const match = parsed.pathname.match(/^\/tiktok\/([A-Za-z0-9._]{2,24})\/?$/i);
+      if (match) handle = match[1];
+    } else if (host === "www.iqfluence.io" || host === "iqfluence.io") {
+      handle = parsed.searchParams.get("creator") || "";
+    } else if (host === "www.tiktok.com" || host === "tiktok.com") {
+      const match = parsed.pathname.match(/^\/@([A-Za-z0-9._]{2,24})\/?$/i);
+      if (match) handle = match[1];
+    }
+    if (!handle) continue;
+    const cardText = extractBoundedCardText(source, anchor.index, MAX_CARD_CONTEXT_CHARS);
+    const headingMatch = cardText.match(/<h[1-4]\b[^>]*>([\s\S]*?)<\/h[1-4]\s*>/i);
+    const title = headingMatch ? stripMarkup(headingMatch[1]) : stripMarkup(anchor[2]);
+    add(handle, cardText, title);
+  }
+
+  // IQFluence creator cards render TikTok handles as text, not as profile links.
+  // Only accept @handles preceded by whitespace/punctuation (not email domains).
+  const mentionPattern = /(^|[\s>])@([A-Za-z0-9._]{2,24})(?![A-Za-z0-9._])/gm;
+  let mention;
+  while ((mention = mentionPattern.exec(source)) !== null && inspected < MAX_DIRECTORY_ANCHORS) {
+    inspected += 1;
+    const handle = mention[2];
+    const mentionStart = mention.index + mention[1].length;
+    const cardText = extractBoundedCardText(source, mentionStart, MAX_CARD_CONTEXT_CHARS);
+    const before = source.slice(0, mentionStart);
+    const headings = Array.from(before.matchAll(/<h[2-4]\b[^>]*>([\s\S]*?)<\/h[2-4]\s*>/gi));
+    const title = headings.length ? stripMarkup(headings[headings.length - 1][1]) : ("@" + handle);
+    add(handle, cardText, title);
+  }
+  return results;
+}
+
 async function fetchNicheDirectoryResults(topic, platform, targetType, limit, diagnostics) {
   const sources = nicheDirectorySources(topic, platform, targetType);
   const results = [];
@@ -746,7 +865,9 @@ async function fetchNicheDirectoryResults(topic, platform, targetType, limit, di
     }
     const candidates = source.kind === "telegroups"
       ? extractTeleGroupsDirectory(html, source.url, topic, targetType)
-      : extractRelevantDestinationLinks(html, source.url, topic, true);
+      : source.kind === "tiktok-leaderboard"
+        ? extractTikTokLeaderboard(html, source.url, topic)
+        : extractRelevantDestinationLinks(html, source.url, topic, true);
     let accepted = 0;
     for (const candidate of candidates) {
       const rawUrl = typeof candidate === "string" ? candidate : candidate.url;
