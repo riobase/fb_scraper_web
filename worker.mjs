@@ -1568,7 +1568,6 @@ function telegramResultMatchesType(item, targetType) {
     if (/\bchannel\b/i.test(titleText) && !/\bgroup\b/i.test(titleText)) return false;
   }
   if (targetType === "channel") {
-    if (/\bmembers?\b/i.test(combined) && !/\b(?:channel|subscribers?)\b/i.test(titleText)) return false;
     if (/\bgroup\b/i.test(titleText) && !/\bchannel\b/i.test(titleText)) return false;
   }
   return true;
