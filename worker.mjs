@@ -649,7 +649,6 @@ function parseTeleGroupsAudienceCount(text, topicQuery) {
   const topic = String(topicQuery || "").trim();
   if (!topic) return null;
   const escaped = topic.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
-    return "\\.^$|?*+()[]{}".includes(character) ? "\\" + character : character;
   const match = String(text || "").match(new RegExp("\\b([\\d][\\d,]{3,})\\s+" + escaped + "\\b", "i"));
   if (!match) return null;
   const count = Number(match[1].replace(/,/g, ""));
