@@ -963,6 +963,7 @@ test("uses the TikTok niche leaderboard directly and keeps its follower counts",
     assert.equal(r.status, 200);
     assert.equal(b.returned, 2);
     assert.equal(b.results[0].url, "https://www.tiktok.com/@teacherone");
+    assert.equal(b.results[0].title, "Teacher One");
     assert.equal(b.results[0].audience_count, 1200000);
     assert.equal(b.results[1].audience_count, 250000);
     assert.equal(b.ranking.follower_counts_used, true);
@@ -1103,5 +1104,75 @@ test("accepts a topic match in a profile snippet when the display name has no to
     assert.equal(r.status, 200);
     assert.equal(b.returned, 1);
     assert.equal(b.results[0].url, "https://www.tiktok.com/@mathteacher");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+
+test("extracts unlabeled TikTok leaderboard follower totals from rows", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li") return json([]);
+    if (parsed.hostname === "www.bing.com") {
+      return new Response('<rss version="2.0"><channel></channel></rss>', {
+        status: 200, headers: { "content-type": "application/rss+xml" }
+      });
+    }
+    if (parsed.hostname === "iqfluence.io") {
+      return new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (parsed.hostname === "www.tokportal.com") {
+      return new Response(
+        '<html><table><tr><td><a href="/tool/tiktok-profile-analytics-checker/teachermary">View →</a></td><td>@teachermary Teacher Mary 1.4M 6.2% Education classroom learning</td></tr><tr><td><a href="/tool/tiktok-profile-analytics-checker/teacherjoe">View →</a></td><td>@teacherjoe Teacher Joe 850K 5.1% Education teaching lessons</td></tr></table></html>',
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    if (parsed.hostname === "www.buzzlytics.com") {
+      return new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=education&platform=tiktok&type=profile&limit=2",
+      origin
+    ));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 2);
+    assert.equal(b.results[0].url, "https://www.tiktok.com/@teachermary");
+    assert.equal(b.results[0].title, "Teacher Mary");
+    assert.equal(b.results[0].audience_count, 1400000);
+    assert.equal(b.results[1].audience_count, 850000);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("rejects Telegram trading-signal rooms from a general education groups search", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li" && parsed.pathname === "/api/search") {
+      return json([
+        { title: "Telegram: Join Group Chat", url: "https://t.me/+tradinggroup12345678", description: "Trading Signals | Education | Community" },
+        { title: "Telegram: Join Group Chat", url: "https://t.me/+teachercommunity123456", description: "Teacher and student community sharing lessons, study resources, and classroom learning." }
+      ]);
+    }
+    if (parsed.hostname === "www.bing.com") {
+      return new Response('<rss version="2.0"><channel></channel></rss>', {
+        status: 200, headers: { "content-type": "application/rss+xml" }
+      });
+    }
+    if (parsed.hostname === "directorytg.com" || parsed.hostname === "www.telegram-groups.com" || parsed.hostname === "telegroups.org") {
+      return new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=education&platform=telegram&type=group&limit=1",
+      origin
+    ));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://t.me/+teachercommunity123456");
   } finally { globalThis.fetch = originalFetch; }
 });
