@@ -182,7 +182,8 @@ function parseAudienceCount(value) {
   };
   const patterns = [
     /([\d][\d,]*(?:\.\d+)?)\s*(k|m|b|thousand|million|billion)?\s*(?:followers?|subscribers?|members?)\b/i,
-    /\b(?:followers?|subscribers?|members?)\s*[:=–-]?\s*([\d][\d,]*(?:\.\d+)?)\s*(k|m|b|thousand|million|billion)?\b/i
+    /\b(?:followers?|subscribers?|members?)\s*[:=–-]?\s*([\d][\d,]*(?:\.\d+)?)\s*(k|m|b|thousand|million|billion)?\b/i,
+    /(?:👥|👤)\s*([\d][\d,]*(?:\.\d+)?)\s*(k|m|b)?/u
   ];
   for (const pattern of patterns) {
     const match = text.match(pattern);
@@ -521,13 +522,21 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
   const lowerSource = source.toLowerCase();
   const results = [];
   const seen = new Set();
-  const addIfRelevant = function (rawUrl, evidence) {
+  const addIfRelevant = function (rawUrl, evidence, label) {
     let resolved = "";
     try { resolved = new URL(unwrapSearchUrl(rawUrl), baseUrl || "https://example.com").href; } catch (_) { return; }
     const text = stripMarkup(String(evidence || ""));
     if (!topicMatches(topicQuery, text, "") || seen.has(resolved)) return;
     seen.add(resolved);
-    results.push(resolved);
+    const cleanLabel = stripMarkup(label || "");
+    const usefulTitle = cleanLabel && !/^(?:join|join now|view|view profile|open|website|link|instagram|tiktok|telegram|facebook|follow)$/i.test(cleanLabel)
+      ? cleanLabel.slice(0, 240) : "";
+    results.push({
+      url: resolved,
+      title: usefulTitle,
+      snippet: text.slice(0, 600),
+      audience_count: parseAudienceCount(text)
+    });
   };
 
   // Inspect no more than a few hundred anchors and only a fixed-size window
@@ -547,7 +556,6 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
     ].filter(Boolean).join(" ");
     const anchorEnd = match.index + match[0].length;
     const windowStart = Math.max(0, match.index - MAX_CARD_CONTEXT_CHARS);
-    const before = source.slice(windowStart, match.index);
     const lowerBefore = lowerSource.slice(windowStart, match.index);
     let evidence = label;
     let bestStart = -1;
@@ -580,7 +588,7 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
     if (bestStart >= 0 && bestEnd > bestStart) {
       evidence = stripMarkup(source.slice(bestStart, bestEnd));
     }
-    addIfRelevant(decodeEntities(hrefMatch[2]), evidence);
+    addIfRelevant(decodeEntities(hrefMatch[2]), evidence, label);
   }
 
   // Plain-text directory extracts have no anchor structure; use only a short
@@ -593,7 +601,7 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
       plainCount += 1;
       const raw = urlMatch[0].replace(/[.,;:!?]+$/g, "");
       const nearby = stripMarkup(source.slice(Math.max(0, urlMatch.index - 220), Math.min(source.length, urlMatch.index + raw.length + 220)));
-      addIfRelevant(raw, nearby);
+      addIfRelevant(raw, nearby, "");
     }
   }
   return results;
@@ -1147,14 +1155,16 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
       }
     }
 
-    for (const rawUrl of candidates) {
+    for (const candidate of candidates) {
+      const rawUrl = typeof candidate === "string" ? candidate : candidate.url;
       const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
       if (!canonical || directSeen.has(canonical)) continue;
       directSeen.add(canonical);
       directResults.push({
-        title: entry.source.title + " — " + new URL(canonical).pathname.replace(/\/+$/, ""),
+        title: (candidate && candidate.title) || (entry.source.title + " — " + new URL(canonical).pathname.replace(/\/+$/, "")),
         url: canonical,
-        snippet: entry.source.description || ("Found on indexed page: " + entry.source.title)
+        snippet: (candidate && candidate.snippet) || entry.source.description || ("Found on indexed page: " + entry.source.title),
+        audience_count: candidate && candidate.audience_count !== undefined ? candidate.audience_count : null
       });
       if (directResults.length >= limit) return directResults.slice(0, limit);
     }
@@ -1223,14 +1233,16 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     for (const entry of directoryHtml) {
       if (!entry.html) continue;
       const candidates = extractRelevantDestinationLinks(entry.html, entry.source.url, relevanceQuery);
-      for (const rawUrl of candidates) {
+      for (const candidate of candidates) {
+        const rawUrl = typeof candidate === "string" ? candidate : candidate.url;
         const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
         if (!canonical || directSeen.has(canonical)) continue;
         directSeen.add(canonical);
         directResults.push({
-          title: entry.source.title + " — " + new URL(canonical).pathname.replace(/\/+$/, ""),
+          title: (candidate && candidate.title) || (entry.source.title + " — " + new URL(canonical).pathname.replace(/\/+$/, "")),
           url: canonical,
-          snippet: entry.source.description || ("Found on public directory: " + entry.source.title)
+          snippet: (candidate && candidate.snippet) || entry.source.description || ("Found on public directory: " + entry.source.title),
+          audience_count: candidate && candidate.audience_count !== undefined ? candidate.audience_count : null
         });
         if (directResults.length >= limit) break;
       }
