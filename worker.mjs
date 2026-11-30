@@ -5,12 +5,15 @@ const MAX_DIRECTORY_ANCHORS = 180;
 const MAX_CARD_CONTEXT_CHARS = 8000;
 
 const SEARCH_SCOPES = {
-  "facebook:group": "site:facebook.com/groups",
+  // Include high-signal public niche directories alongside native profile
+  // domains. Their pages expose direct profile links and sometimes public
+  // follower/member counts which native search snippets omit.
+  "facebook:group": "(site:facebook.com/groups OR site:groupfinderhub.pages.dev)",
   "facebook:page": "site:facebook.com -site:facebook.com/groups",
-  "instagram:profile": "site:instagram.com",
-  "tiktok:profile": "site:tiktok.com",
-  "telegram:group": "site:t.me",
-  "telegram:channel": "site:t.me",
+  "instagram:profile": "(site:instagram.com OR site:starngage.com/plus/en-us/influencer/ranking/instagram OR site:orbitvibe.com/rankings/instagram)",
+  "tiktok:profile": "(site:tiktok.com OR site:tokportal.com/data/tiktok-top-accounts-by-niche OR site:buzzlytics.com/top/tiktok OR site:iqfluence.io/public/top-influencers)",
+  "telegram:group": "(site:t.me OR site:telegram-groups.com OR site:telegroups.org/category OR site:directorytg.com/en/groups)",
+  "telegram:channel": "(site:t.me OR site:tgstat.com/ratings/channels OR site:telegroups.org/category)",
   "x:profile": "(site:x.com OR site:twitter.com) -inurl:/status/ -inurl:/i/communities/",
   "x:community": "site:x.com/i/communities",
   "linkedin:page": "site:linkedin.com/company",
@@ -1479,12 +1482,12 @@ export default {
         requested: requestedLimit,
         returned: results.length,
         ranking: {
-          method: "topic relevance, then verified public audience count (when available), then public search-index order",
+          method: "topic relevance, then publicly reported audience count (when available), then public search-index order",
           follower_counts_used: audienceCountsUsed,
           audience_counts_used: audienceCountsUsed,
           audience_label: audienceLabel(platform, targetType),
           note: audienceCountsUsed
-            ? "Public audience counts found in indexed result text are used to rank equally relevant destinations; missing counts are never estimated."
+            ? "Publicly reported audience counts found in indexed result text are used to rank equally relevant destinations; missing counts are never estimated."
             : "The public indexes did not expose reliable follower/member counts for these results, so topic relevance and index order were used."
         },
         query: query,
