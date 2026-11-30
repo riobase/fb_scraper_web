@@ -999,7 +999,7 @@ test("reads the selected Telegram group category and converts directory listings
     assert.equal(requestedDirectory.searchParams.get("type"), "GROUP");
     assert.equal(b.returned, 1);
     assert.equal(b.results[0].url, "https://t.me/study_community");
-    assert.equal(b.results[0].audience_count, 317145);
+    assert.equal(b.results[0].audience_count, 317145, JSON.stringify(b.results[0]));
     assert.equal(b.results[0].audience_label, "members");
   } finally { globalThis.fetch = originalFetch; }
 });
