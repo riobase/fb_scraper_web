@@ -310,6 +310,8 @@ function allowedDestinationUrl(value, platform, targetType) {
 
   const path = parsed.pathname.replace(/\/+$/, "") || "/";
   if (platform === "telegram" && /^\/(?:share|i|proxy|login)(?:\/|$)/i.test(path)) return "";
+  if (platform === "telegram" && targetType !== "other" &&
+      !/^\/(?:[A-Za-z0-9_]{5,32}|\+[A-Za-z0-9_-]{8,})$/i.test(path)) return "";
   if (platform === "telegram" && /(?:^|&)start=/i.test(parsed.search.slice(1))) return "";
   if (platform === "instagram" && targetType === "profile") {
     if (!/^\/(?!p$|reel$|tv$|explore$|stories$|direct$|accounts$|about$|developer$)[^/]+$/i.test(path)) return "";
@@ -644,17 +646,19 @@ function nicheDirectorySources(topic, platform, targetType) {
 function parseTeleGroupsAudienceCount(text, topicQuery) {
   const explicit = parseAudienceCount(text);
   if (explicit !== null) return explicit;
-  // TeleGroups publishes the audience total immediately before the category
-  // label on each listing card (for example, "317,145 Education").
+  // TeleGroups puts the audience total immediately before the category label.
   const topic = String(topicQuery || "").trim();
   if (!topic) return null;
-  const escaped = topic.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
-  const match = String(text || "").match(new RegExp("\\b([\\d][\\d,]{3,})\\s+" + escaped + "\\b", "i"));
+  const firstTopicWord = topic.split(/\s+/)[0].toLowerCase();
+  const sourceText = String(text || "");
+  const labelIndex = sourceText.toLowerCase().lastIndexOf(firstTopicWord);
+  if (labelIndex < 0) return null;
+  const beforeLabel = sourceText.slice(0, labelIndex).trimEnd();
+  const match = beforeLabel.match(/([\d][\d,]{3,})\s*$/);
   if (!match) return null;
   const count = Number(match[1].replace(/,/g, ""));
   return Number.isFinite(count) && count >= 0 && count <= 10000000000 ? count : null;
 }
-
 function extractTeleGroupsDirectory(value, baseUrl, topicQuery, targetType) {
   const source = decodeEntities(String(value || "").slice(0, MAX_DIRECTORY_HTML_BYTES));
   const lowerSource = source.toLowerCase();
@@ -1554,12 +1558,29 @@ export default {
 
     try {
       const candidateLimit = Math.min(300, requestedLimit * 5);
+function telegramResultMatchesType(item, targetType) {
+  const title = String(item && item.title || "");
+  const snippet = String(item && item.snippet || "");
+  const combined = (title + " " + snippet).toLowerCase();
+  const titleText = title.toLowerCase();
+  if (targetType === "group") {
+    if (/\b(?:subscribers?|broadcast channel)\b/i.test(combined) && !/\bgroup\b/i.test(titleText)) return false;
+    if (/\bchannel\b/i.test(titleText) && !/\bgroup\b/i.test(titleText)) return false;
+  }
+  if (targetType === "channel") {
+    if (/\bmembers?\b/i.test(combined) && !/\b(?:channel|subscribers?)\b/i.test(titleText)) return false;
+    if (/\bgroup\b/i.test(titleText) && !/\bchannel\b/i.test(titleText)) return false;
+  }
+  return true;
+}
+
       const collect = (rawResults) => {
         const results = [];
         const seen = new Set();
         for (const item of rawResults) {
           const safeUrl = allowedDestinationUrl(item.url, platform, targetType);
           if (!safeUrl || seen.has(safeUrl)) continue;
+          if (platform === "telegram" && !telegramResultMatchesType(item, targetType)) continue;
           seen.add(safeUrl);
           results.push({
             title: String(item.title || safeUrl).slice(0, 240),
