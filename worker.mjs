@@ -168,13 +168,112 @@ function topicRelevanceScore(query, title, description) {
   return score;
 }
 
-function rankDestinationResults(results, query) {
+function parseAudienceCount(value) {
+  const text = String(value || "");
+  const suffixScale = function (suffix) {
+    const s = String(suffix || "").toLowerCase();
+    if (s === "k" || s === "thousand") return 1000;
+    if (s === "m" || s === "million") return 1000000;
+    if (s === "b" || s === "billion") return 1000000000;
+    return 1;
+  };
+  const patterns = [
+    /([\d][\d,]*(?:\.\d+)?)\s*(k|m|b|thousand|million|billion)?\s*(?:followers?|subscribers?|members?)\b/i,
+    /\b(?:followers?|subscribers?|members?)\s*[:=–-]?\s*([\d][\d,]*(?:\.\d+)?)\s*(k|m|b|thousand|million|billion)?\b/i
+  ];
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
+    if (!match) continue;
+    const raw = Number(String(match[1]).replace(/,/g, ""));
+    const count = raw * suffixScale(match[2]);
+    if (Number.isFinite(count) && count >= 0 && count <= 10000000000) return Math.round(count);
+  }
+  return null;
+}
+
+function resultAudienceCount(item) {
+  const fields = [
+    item && item.audience_count, item && item.followers_count, item && item.follower_count,
+    item && item.members_count, item && item.member_count,
+    item && item.subscribers_count, item && item.subscriber_count
+  ];
+  for (const value of fields) {
+    const count = Number(value);
+    if (value !== null && value !== undefined && value !== "" && Number.isFinite(count) && count >= 0 && count <= 10000000000) {
+      return Math.round(count);
+    }
+  }
+  return parseAudienceCount([item && item.title, item && item.snippet, item && item.description].filter(Boolean).join(" "));
+}
+
+function audienceLabel(platform, targetType) {
+  if (platform === "facebook" && targetType === "group") return "members";
+  if (platform === "telegram" && targetType === "group") return "members";
+  if (platform === "telegram" && targetType === "channel") return "subscribers";
+  if (platform === "youtube") return "subscribers";
+  return "followers";
+}
+
+// Relevant destinations are grouped ahead of weakly described candidates;
+// within each group, public audience counts win, then topical relevance and
+// the upstream index order. Missing counts stay null and are never guessed.
+function rankDestinationResults(results, query, platform, targetType) {
+  const label = audienceLabel(platform || "", targetType || "");
   return results
     .map(function (item, index) {
-      return { item: item, index: index, score: topicRelevanceScore(query, item.title, item.snippet) };
+      const score = topicRelevanceScore(query, item.title, item.snippet);
+      const audience = resultAudienceCount(item);
+      return {
+        item: Object.assign({}, item, {
+          audience_count: audience,
+          audience_label: label,
+          relevance_score: score
+        }),
+        index: index,
+        score: score,
+        relevant: topicMatches(query, item.title, item.snippet),
+        audience: audience
+      };
     })
-    .sort(function (a, b) { return b.score - a.score || a.index - b.index; })
+    .sort(function (a, b) {
+      if (a.relevant !== b.relevant) return a.relevant ? -1 : 1;
+      if (a.audience !== null || b.audience !== null) {
+        if (a.audience === null) return 1;
+        if (b.audience === null) return -1;
+        if (a.audience !== b.audience) return b.audience - a.audience;
+      }
+      return b.score - a.score || a.index - b.index;
+    })
     .map(function (entry) { return entry.item; });
+}
+
+function rankDirectorySources(sources, query, platform, targetType) {
+  const platformWords = {
+    facebook: ["facebook", "group", "groups", "page", "pages"],
+    instagram: ["instagram", "account", "accounts", "creator", "creators", "influencer"],
+    tiktok: ["tiktok", "creator", "creators", "educator", "influencer"],
+    telegram: ["telegram", "group", "groups", "channel", "channels", "members"],
+    x: ["twitter", "x", "community", "communities", "profile"],
+    linkedin: ["linkedin", "company", "companies", "group", "groups"],
+    youtube: ["youtube", "channel", "channels", "creator"],
+    pinterest: ["pinterest", "board", "boards", "profile"]
+  };
+  const terms = platformWords[platform] || [platform, targetType];
+  const listingPattern = /\b(?:directory|directories|list|top|best|popular|most followed|most members|rating|ranked|accounts to follow|groups to join)\b/i;
+  return sources.map(function (source, index) {
+    const text = (String(source.title || "") + " " + String(source.description || "")).toLowerCase();
+    const platformScore = terms.reduce(function (score, word) {
+      return score + (text.includes(word) ? 8 : 0);
+    }, 0);
+    const listingScore = listingPattern.test(text) ? 18 : 0;
+    return {
+      source: source,
+      index: index,
+      score: topicRelevanceScore(query, source.title, source.description) * 3 + platformScore + listingScore
+    };
+  }).sort(function (a, b) {
+    return b.score - a.score || a.index - b.index;
+  }).map(function (entry) { return entry.source; });
 }
 
 function allowedDestinationUrl(value, platform, targetType) {
@@ -627,8 +726,54 @@ async function fetchBraveSearch(query, limit, apiKey) {
   }
 }
 
+async function fetchDuckDuckGoSearchPage(query) {
+  const url = new URL("https://html.duckduckgo.com/html/");
+  url.searchParams.set("q", query);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6500);
+  try {
+    const response = await fetch(url.toString(), {
+      headers: {
+        "accept": "text/html,application/xhtml+xml",
+        "accept-language": "en-US,en;q=0.9",
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+      },
+      signal: controller.signal,
+      cf: { cacheTtl: 0, cacheEverything: false }
+    });
+    if (!response.ok) throw new Error("DuckDuckGo search returned HTTP " + response.status);
+    const html = (await response.text()).slice(0, 500000);
+    if (/anomaly-modal|botnet|captcha|Unfortunately, bots/i.test(html)) {
+      throw new Error("DuckDuckGo search challenged this request");
+    }
+    const results = [];
+    const seen = new Set();
+    for (const match of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)) {
+      const attrs = match[1] || "";
+      if (!/\bresult__a\b/i.test(getAttribute(attrs, "class"))) continue;
+      const href = getAttribute(attrs, "href");
+      const title = stripMarkup(match[2]);
+      const destination = unwrapSearchUrl(href);
+      if (!title || !destination || seen.has(destination)) continue;
+      seen.add(destination);
+      const windowText = html.slice(match.index, Math.min(html.length, match.index + 5000));
+      const snippetMatch = windowText.match(/<a\b[^>]*class=["'][^"']*result__snippet[^"']*["'][^>]*>([\s\S]*?)<\/a\s*>/i) ||
+        windowText.match(/<div\b[^>]*class=["'][^"']*result__snippet[^"']*["'][^>]*>([\s\S]*?)<\/div\s*>/i);
+      results.push({
+        title: title.slice(0, 240),
+        url: destination,
+        snippet: stripMarkup(snippetMatch ? snippetMatch[1] : "").slice(0, 600)
+      });
+    }
+    return results;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function fetchFallbackSearchPage(provider, query) {
   if (provider === "searxng") return fetchSearxSearchPage(query);
+  if (provider === "duckduckgo") return fetchDuckDuckGoSearchPage(query);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 7000);
   try {
@@ -904,7 +1049,8 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
       if (!sourceUrl || sourceSeen.has(sourceUrl)) continue;
       sourceSeen.add(sourceUrl);
       const directUrl = allowedDestinationUrl(sourceUrl, platform, targetType);
-      if (directUrl && !directSeen.has(directUrl)) {
+      if (directUrl && !directSeen.has(directUrl) &&
+          (!item.title && !item.description || topicMatches(relevanceQuery, item.title, item.description))) {
         directSeen.add(directUrl);
         directResults.push({
           title: String(item.title || directUrl).slice(0, 240),
@@ -964,8 +1110,9 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
   // Social profiles and groups are often linked from indexed directories and
   // creator roundups rather than indexed as standalone pages. Read those
   // already-indexed pages and extract only canonical links on the requested platform.
-  const contextLimit = Math.min(2, Math.max(1, Math.ceil(limit / 75)));
-  const sourceBatch = sourcePages.slice(0, contextLimit);
+  const contextLimit = Math.min(3, Math.max(2, Math.ceil(limit / 25)));
+  const rankedSourcePages = rankDirectorySources(sourcePages, relevanceQuery, platform, targetType);
+  const sourceBatch = rankedSourcePages.slice(0, contextLimit);
   const htmlPages = await Promise.all(sourceBatch.map(async function (source) {
     return { source, html: await fetchPublicDirectoryHtml(source.url) };
   }));
@@ -1014,8 +1161,8 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     // the social destination URL itself. Inspect a small number of relevant
     // pages and extract only links matching the requested network and type.
     const providers = isPlatformScopedQuery(query)
-      ? ["google", "jina-google", "jina-brave", "searxng"]
-      : ["google", "bing", "jina-google", "jina-brave", "searxng"];
+      ? ["duckduckgo", "google", "jina-google", "jina-brave", "searxng"]
+      : ["duckduckgo", "bing", "google", "jina-google", "jina-brave", "searxng"];
     const fallbackDirectoryPages = [];
     const fallbackDirectorySeen = new Set();
     for (const provider of providers) {
@@ -1058,8 +1205,9 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
 
     // Fetch the strongest matching directory pages concurrently; never add
     // the directory itself as a destination, only its validated social links.
-    const directoryLimit = Math.min(2, Math.max(1, Math.ceil(limit / 75)));
-    const directoryHtml = await Promise.all(fallbackDirectoryPages.slice(0, directoryLimit).map(async function (source) {
+    const directoryLimit = Math.min(3, Math.max(2, Math.ceil(limit / 25)));
+    const rankedFallbackPages = rankDirectorySources(fallbackDirectoryPages, relevanceQuery, platform, targetType);
+    const directoryHtml = await Promise.all(rankedFallbackPages.slice(0, directoryLimit).map(async function (source) {
       return { source, html: await fetchPublicDirectoryHtml(source.url) };
     }));
     if (Array.isArray(diagnostics) && fallbackDirectoryPages.length) diagnostics.push({
@@ -1235,9 +1383,10 @@ export default {
           if (!safeUrl || seen.has(safeUrl)) continue;
           seen.add(safeUrl);
           results.push({
-            title: item.title.slice(0, 240),
+            title: String(item.title || safeUrl).slice(0, 240),
             url: safeUrl,
-            snippet: item.snippet.slice(0, 600),
+            snippet: String(item.snippet || "").slice(0, 600),
+            audience_count: resultAudienceCount(item),
             domain: new URL(safeUrl).hostname
           });
           if (results.length >= candidateLimit) break;
@@ -1246,81 +1395,75 @@ export default {
       };
 
       const providerAttempts = [];
-      let rawResults = await searchPublicWeb(searchQuery, candidateLimit, platform, targetType, query, providerAttempts, true, env);
-      let results = collect(rawResults);
+      const results = [];
+      const seenResultUrls = new Set();
       let locationRelaxed = false;
+      const appendPass = async function (passQuery, allowFallback, isLocationRelaxed) {
+        const cleanQuery = String(passQuery || "").trim();
+        if (!cleanQuery) return 0;
+        const raw = await searchPublicWeb(
+          cleanQuery, candidateLimit, platform, targetType, query, providerAttempts, allowFallback, env
+        );
+        const candidates = collect(raw);
+        let added = 0;
+        for (const item of candidates) {
+          if (seenResultUrls.has(item.url)) continue;
+          seenResultUrls.add(item.url);
+          results.push(item);
+          added += 1;
+        }
+        if (isLocationRelaxed && added > 0) locationRelaxed = true;
+        return added;
+      };
 
-      // Keep exact-topic results first. If the requested count is not met,
-      // run one related-term search with the same platform and location scope.
+      // Pass 1: precise platform path + exact user topic.
+      await appendPass(searchQuery, true, false);
+
+      // Pass 2: semantic expansion for broad "education" searches.
       const expandedTopic = topicSearchExpansion(query);
-      if (expandedTopic && results.length < requestedLimit) {
+      if (results.length < requestedLimit && expandedTopic) {
         const expandedSearchQuery = (scope + " " + expandedTopic + (location ? " " + location : "")).trim();
-        const expandedTopicResults = collect(await searchPublicWeb(
-          expandedSearchQuery, candidateLimit, platform, targetType, query, providerAttempts, true, env
-        ));
-        const knownTopicUrls = new Set(results.map(function (item) { return item.url; }));
-        for (const item of expandedTopicResults) {
-          if (!knownTopicUrls.has(item.url)) {
-            results.push(item);
-            knownTopicUrls.add(item.url);
-          }
-          if (results.length >= requestedLimit) break;
-        }
+        await appendPass(expandedSearchQuery, true, false);
       }
-      if (!results.length && location) {
-        const broaderQuery = (scope + " " + query).trim();
-        rawResults = await searchPublicWeb(broaderQuery, candidateLimit, platform, targetType, query, providerAttempts, false, env);
-        results = collect(rawResults);
-        locationRelaxed = results.length > 0;
+
+      // Pass 3: when the exact query under-fills, search in natural language.
+      // Crucially this runs for 1-of-2 and 4-of-10 as well as 0 results; the
+      // previous logic ran it only when results.length === 0.
+      const hints = {
+        "facebook:group": "public Facebook groups communities educators teachers students join popular most members",
+        "facebook:page": "Facebook pages education organizations schools official",
+        "instagram:profile": "Instagram education accounts teachers educators creators to follow popular most followers",
+        "tiktok:profile": "TikTok education creators teachers tutors educators profiles popular most followers",
+        "telegram:group": "Telegram education study learning public groups popular most members",
+        "telegram:channel": "Telegram education learning study channels popular most subscribers",
+        "x:profile": "X Twitter education educators teacher profiles popular followers",
+        "x:community": "X Twitter education communities",
+        "linkedin:page": "LinkedIn education organizations schools company pages",
+        "linkedin:group": "LinkedIn education professional groups",
+        "linkedin:profile": "LinkedIn education teachers educators professionals profiles",
+        "youtube:channel": "YouTube education learning teaching channels subscribers",
+        "pinterest:profile": "Pinterest education teaching learning profiles",
+        "pinterest:board": "Pinterest education teaching learning boards"
+      };
+      const hint = hints[platform + ":" + targetType] || (platform + " " + targetType);
+      if (results.length < requestedLimit) {
+        const naturalQuery = (query + " " + hint + (location ? " " + location : "")).trim();
+        await appendPass(naturalQuery, true, false);
       }
-      // Retry without strict site: scope when the index interprets it too narrowly.
-      // Returned URLs still pass the same strict platform/type validation.
-      if (!results.length) {
-        const hints = {
-          "facebook:group": "Facebook public groups", "facebook:page": "Facebook pages",
-          "instagram:profile": "Instagram accounts", "tiktok:profile": "TikTok creators",
-          "telegram:group": "Telegram groups", "telegram:channel": "Telegram channels",
-          "x:profile": "X Twitter profiles", "x:community": "X Twitter communities",
-          "linkedin:page": "LinkedIn company pages", "linkedin:group": "LinkedIn groups",
-          "linkedin:profile": "LinkedIn profiles", "youtube:channel": "YouTube channels",
-          "pinterest:profile": "Pinterest profiles", "pinterest:board": "Pinterest boards"
-        };
-        const hint = hints[platform + ":" + targetType] || "";
-        const naturalQuery = (query + " " + hint + (location && !locationRelaxed ? " " + location : "")).trim();
-        rawResults = await searchPublicWeb(naturalQuery, candidateLimit, platform, targetType, query, providerAttempts, requestedLimit > 20 && !location, env);
-        results = collect(rawResults);
-        if (results.length < requestedLimit && requestedLimit <= 20) {
-          // Add destination language without forcing an unrelated education/
-          // teacher topic into searches for fitness, travel, music, and more.
-          const expandedHints = {
-            "facebook:group": "Facebook groups communities to join",
-            "facebook:page": "Facebook pages",
-            "instagram:profile": "Instagram accounts profiles creators",
-            "tiktok:profile": "TikTok creators profiles",
-            "telegram:group": "Telegram public groups invite links",
-            "telegram:channel": "Telegram public channels"
-          };
-          const expandedQuery = (query + " " + (expandedHints[platform + ":" + targetType] || hint) +
-            (location && !locationRelaxed ? " " + location : "")).trim();
-          if (expandedQuery !== naturalQuery) {
-            const expandedResults = collect(await searchPublicWeb(expandedQuery, candidateLimit, platform, targetType, query, providerAttempts, !location && requestedLimit <= 20, env));
-            const known = new Set(results.map(function (item) { return item.url; }));
-            for (const item of expandedResults) {
-              if (!known.has(item.url)) { results.push(item); known.add(item.url); }
-              if (results.length >= requestedLimit) break;
-            }
-          }
-        }
-        if (!results.length && location) {
-          rawResults = await searchPublicWeb((query + " " + hint).trim(), candidateLimit, platform, targetType, query, providerAttempts, true, env);
-          results = collect(rawResults);
-          locationRelaxed = results.length > 0;
-        }
+
+      // Pass 4: only after targeted searches under-fill, retry without the
+      // location constraint. Keep the platform words and destination type.
+      if (results.length < requestedLimit && location) {
+        const broaderQuery = (query + " " + hint).trim();
+        await appendPass(broaderQuery, true, true);
       }
 
       // Select the first requestedLimit candidates only after relevance ranking.
       // Ties preserve the result order supplied by the upstream public index.
-      results = rankDestinationResults(results, query).slice(0, requestedLimit);
+      const rankedResults = rankDestinationResults(results, query, platform, targetType).slice(0, requestedLimit);
+      const audienceCountsUsed = rankedResults.some(function (item) { return item.audience_count !== null && item.audience_count !== undefined; });
+      results.length = 0;
+      results.push(...rankedResults);
 
       const searchSources = summarizeSearchSources(providerAttempts);
       if (!results.length && searchSources.available_count === 0) {
@@ -1336,9 +1479,13 @@ export default {
         requested: requestedLimit,
         returned: results.length,
         ranking: {
-          method: "topic relevance, then public search-index order",
-          follower_counts_used: false,
-          note: "Follower counts are not provided consistently by the public search indexes used by this Worker."
+          method: "topic relevance, then verified public audience count (when available), then public search-index order",
+          follower_counts_used: audienceCountsUsed,
+          audience_counts_used: audienceCountsUsed,
+          audience_label: audienceLabel(platform, targetType),
+          note: audienceCountsUsed
+            ? "Public audience counts found in indexed result text are used to rank equally relevant destinations; missing counts are never estimated."
+            : "The public indexes did not expose reliable follower/member counts for these results, so topic relevance and index order were used."
         },
         query: query,
         location: location,
