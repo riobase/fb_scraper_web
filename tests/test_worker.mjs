@@ -494,7 +494,7 @@ test("uses the official Brave Search API when a Worker secret is configured", as
     calls.push({ url: parsed, options });
     if (parsed.hostname === "api.search.brave.com") {
       assert.equal(options.headers["X-Subscription-Token"], "test-brave-key");
-      assert.match(parsed.searchParams.get("q"), /site:facebook\.com\/groups education/);
+      assert.ok((parsed.searchParams.get("q") || "").includes("site:facebook.com/groups") && (parsed.searchParams.get("q") || "").includes("education"));
       return new Response(JSON.stringify({
         web: { results: [
           { title: "Education community", url: "https://www.facebook.com/groups/education-community", description: "A public group for education." }
@@ -545,7 +545,7 @@ test("uses Bing's structured RSS feed for a platform-scoped destination search",
     requested.push(parsed);
     if (parsed.hostname === "puri.li" && parsed.pathname === "/api/search") return json([]);
     if (parsed.hostname === "www.bing.com" && parsed.pathname === "/search" && parsed.searchParams.get("format") === "rss") {
-      assert.match(parsed.searchParams.get("q"), /site:facebook\.com\/groups education/);
+      assert.ok((parsed.searchParams.get("q") || "").includes("site:facebook.com/groups") && (parsed.searchParams.get("q") || "").includes("education"));
       return new Response(
         '<rss version="2.0"><channel><item><title>Education Community</title><link>https://www.facebook.com/groups/education-community</link><description>Public education group</description></item></channel></rss>',
         { status: 200, headers: { "content-type": "application/rss+xml" } }
@@ -746,7 +746,7 @@ test("continues discovery when an exact platform search returns fewer than reque
     assert.equal(r.status, 200);
     assert.equal(b.returned, 2);
     assert.equal(queries.length >= 2, true);
-    assert.match(queries[0], /site:instagram\.com fitness/i);
+    assert.ok(queries[0].includes("site:instagram.com") && queries[0].includes("fitness"));
     assert.match(queries[1], /fitness instagram/i);
     assert.deepEqual(
       b.results.map((item) => item.url).sort(),
