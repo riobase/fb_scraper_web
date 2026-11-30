@@ -516,7 +516,7 @@ function extractDestinationLinks(value) {
 }
 
 
-function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
+function extractRelevantDestinationLinks(value, baseUrl, topicQuery, trustPageTopic) {
   // Keep parsing work bounded even when a directory returns a very large page.
   const source = decodeEntities(String(value || "").slice(0, MAX_DIRECTORY_HTML_BYTES));
   const lowerSource = source.toLowerCase();
@@ -526,7 +526,7 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
     let resolved = "";
     try { resolved = new URL(unwrapSearchUrl(rawUrl), baseUrl || "https://example.com").href; } catch (_) { return; }
     const text = stripMarkup(String(evidence || ""));
-    if (!topicMatches(topicQuery, text, "") || seen.has(resolved)) return;
+    if ((!trustPageTopic && !topicMatches(topicQuery, text, "")) || seen.has(resolved)) return;
     seen.add(resolved);
     const cleanLabel = stripMarkup(label || "");
     const usefulTitle = cleanLabel && !/^(?:join|join now|view|view profile|open|website|link|instagram|tiktok|telegram|facebook|follow)$/i.test(cleanLabel)
@@ -563,7 +563,7 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
 
     // Find the nearest still-open listing container without scanning any
     // content before the bounded look-behind window.
-    for (const tag of ["li", "article", "section", "div"]) {
+    for (const tag of ["li", "article", "section", "div", "tr"]) {
       const openIndex = lowerBefore.lastIndexOf("<" + tag);
       if (openIndex < 0) continue;
       const nextChar = lowerBefore[openIndex + tag.length + 1] || "";
@@ -574,7 +574,7 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
       const openEnd = source.indexOf(">", absoluteStart);
       if (openEnd < 0 || openEnd - absoluteStart > 1200) continue;
       const openingTag = source.slice(absoluteStart, openEnd + 1);
-      const cardLike = tag === "li" || tag === "article" || tag === "section" ||
+      const cardLike = tag === "li" || tag === "article" || tag === "section" || tag === "tr" ||
         /class\s*=\s*(["'])[^"']*(?:card|item|result|listing|entry|profile|channel|group)[^"']*\1/i.test(openingTag);
       if (!cardLike || absoluteStart <= bestStart) continue;
       const closeStart = lowerSource.indexOf("</" + tag, anchorEnd);
@@ -606,6 +606,162 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
   }
   return results;
 }
+
+function nicheDirectorySources(topic, platform, targetType) {
+  const clean = String(topic || "").trim();
+  const slug = clean.toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  if (!slug) return [];
+  if (platform === "instagram") {
+    return [
+      { provider: "StarNgage Instagram niche ranking", url: "https://starngage.com/plus/en-us/influencer/ranking/instagram/all-countries/" + slug, kind: "social" },
+      { provider: "OrbitVibe Instagram ranking", url: "https://orbitvibe.com/rankings/instagram/" + slug, kind: "social" }
+    ];
+  }
+  if (platform === "tiktok") {
+    return [
+      { provider: "Buzzlytics TikTok niche leaderboard", url: "https://www.buzzlytics.com/top/tiktok/" + slug, kind: "social" },
+      { provider: "TokPortal TikTok niche leaderboard", url: "https://www.tokportal.com/data/tiktok-top-accounts-by-niche/" + slug, kind: "social" }
+    ];
+  }
+  if (platform === "telegram" && (targetType === "group" || targetType === "channel")) {
+    const type = targetType === "group" ? "GROUP" : "CHANNEL";
+    const label = clean.split(/\s+/).map(function (word) {
+      return word ? word.charAt(0).toUpperCase() + word.slice(1) : "";
+    }).join(" ");
+    return [
+      { provider: "TeleGroups public " + targetType + " category", url: "https://telegroups.org/category/" + encodeURIComponent(label) + "?type=" + type, kind: "telegroups" },
+      { provider: "Telegram public " + targetType + " directory", url: "https://www.telegram-groups.com/" + slug + "-telegram-groups/", kind: "social" }
+    ];
+  }
+  return [];
+}
+
+function parseTeleGroupsAudienceCount(text, topicQuery) {
+  const explicit = parseAudienceCount(text);
+  if (explicit !== null) return explicit;
+  // TeleGroups publishes the audience total immediately before the category
+  // label on each listing card (for example, "317,145 Education").
+  const topic = String(topicQuery || "").trim();
+  if (!topic) return null;
+  const escaped = topic.split("").map(function (character) {
+    return "\\.^$|?*+()[]{}".includes(character) ? "\\" + character : character;
+  }).join("");
+  const match = String(text || "").match(new RegExp("\\b([\\d][\\d,]{3,})\\s+" + escaped + "\\b", "i"));
+  if (!match) return null;
+  const count = Number(match[1].replace(/,/g, ""));
+  return Number.isFinite(count) && count >= 0 && count <= 10000000000 ? count : null;
+}
+
+function extractTeleGroupsDirectory(value, baseUrl, topicQuery, targetType) {
+  const source = decodeEntities(String(value || "").slice(0, MAX_DIRECTORY_HTML_BYTES));
+  const lowerSource = source.toLowerCase();
+  const results = [];
+  const seen = new Set();
+  const expectedPath = targetType === "group" ? "groups" : "channels";
+  const anchors = /<a\\b([^>]*)>([\\s\\S]*?)<\\/a\\s*>/gi;
+  let match;
+  let inspected = 0;
+  while ((match = anchors.exec(source)) !== null && inspected < MAX_DIRECTORY_ANCHORS) {
+    inspected += 1;
+    const href = getAttribute(match[1] || "", "href");
+    if (!href) continue;
+    let parsed;
+    try { parsed = new URL(href, baseUrl); } catch (_) { continue; }
+    if (parsed.hostname.toLowerCase() !== "telegroups.org") continue;
+    let path = "";
+    try { path = decodeURIComponent(parsed.pathname); } catch (_) { path = parsed.pathname; }
+    const handleMatch = path.match(/^\\/(groups|channels)\\/@?([A-Za-z0-9_]{5,32})\\/?$/i);
+    if (!handleMatch || handleMatch[1].toLowerCase() !== expectedPath) continue;
+    const handle = handleMatch[2];
+    const canonical = "https://t.me/" + handle;
+    if (seen.has(canonical)) continue;
+
+    const anchorEnd = match.index + match[0].length;
+    const windowStart = Math.max(0, match.index - MAX_CARD_CONTEXT_CHARS);
+    const lowerBefore = lowerSource.slice(windowStart, match.index);
+    let cardText = stripMarkup(match[2]);
+    let bestStart = -1;
+    let bestEnd = -1;
+    for (const tag of ["li", "article", "section", "div", "tr"]) {
+      const openIndex = lowerBefore.lastIndexOf("<" + tag);
+      if (openIndex < 0) continue;
+      const nextChar = lowerBefore[openIndex + tag.length + 1] || "";
+      if (nextChar && !/[\\s>]/.test(nextChar)) continue;
+      if (openIndex <= lowerBefore.lastIndexOf("</" + tag)) continue;
+      const absoluteStart = windowStart + openIndex;
+      const openEnd = source.indexOf(">", absoluteStart);
+      if (openEnd < 0 || openEnd - absoluteStart > 1200) continue;
+      const closeStart = lowerSource.indexOf("</" + tag, anchorEnd);
+      if (closeStart < 0 || closeStart - absoluteStart > MAX_CARD_CONTEXT_CHARS) continue;
+      const closeEnd = source.indexOf(">", closeStart);
+      if (closeEnd < 0 || absoluteStart <= bestStart) continue;
+      bestStart = absoluteStart;
+      bestEnd = closeEnd + 1;
+    }
+    if (bestStart >= 0 && bestEnd > bestStart) {
+      cardText = stripMarkup(source.slice(bestStart, bestEnd));
+    }
+    // The URL is a category-specific group/channel listing; the topical page
+    // itself supplies the topic classification, even when a card omits it.
+    if (!topicMatches(topicQuery, cardText, "") && !/\\/category\\//i.test(baseUrl)) continue;
+    seen.add(canonical);
+    results.push({
+      title: (stripMarkup(match[2]) || handle).slice(0, 240),
+      url: canonical,
+      snippet: cardText.slice(0, 600),
+      audience_count: parseTeleGroupsAudienceCount(cardText, topicQuery)
+    });
+  }
+  return results;
+}
+
+async function fetchNicheDirectoryResults(topic, platform, targetType, limit, diagnostics) {
+  const sources = nicheDirectorySources(topic, platform, targetType);
+  const results = [];
+  const seen = new Set();
+  for (const source of sources) {
+    if (results.length >= limit) break;
+    const html = await fetchPublicDirectoryHtml(source.url);
+    if (!html) {
+      if (Array.isArray(diagnostics)) diagnostics.push({
+        provider: source.provider, status: "error", result_count: 0,
+        detail: "Niche directory did not return readable public HTML"
+      });
+      continue;
+    }
+    const candidates = source.kind === "telegroups"
+      ? extractTeleGroupsDirectory(html, source.url, topic, targetType)
+      : extractRelevantDestinationLinks(html, source.url, topic, true);
+    let accepted = 0;
+    for (const candidate of candidates) {
+      const rawUrl = typeof candidate === "string" ? candidate : candidate.url;
+      const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
+      if (!canonical || seen.has(canonical)) continue;
+      seen.add(canonical);
+      results.push({
+        title: (candidate && candidate.title) || canonical,
+        url: canonical,
+        snippet: (candidate && candidate.snippet) || ("Listed by " + source.provider),
+        audience_count: candidate && candidate.audience_count !== undefined ? candidate.audience_count : null
+      });
+      accepted += 1;
+      if (results.length >= limit) break;
+    }
+    if (Array.isArray(diagnostics)) diagnostics.push({
+      provider: source.provider, status: "ok", result_count: accepted,
+      samples: results.slice(-Math.min(5, accepted)).map(function (item) {
+        return { title: item.title, url: item.url, snippet: item.snippet, audience_count: item.audience_count };
+      })
+    });
+  }
+  return results;
+}
+
 
 function extractGoogleResults(html) {
   const source = String(html || "");
@@ -1111,6 +1267,16 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
         provider: "Bing scoped search", status: "error", result_count: 0,
         detail: String(error && error.message ? error.message : "Bing scoped search failed").slice(0, 160)
       });
+    }
+  }
+
+  if (directResults.length < limit && platform !== "other" && isPlatformScopedQuery(query)) {
+    const nicheResults = await fetchNicheDirectoryResults(relevanceQuery, platform, targetType, limit - directResults.length, diagnostics);
+    for (const item of nicheResults) {
+      if (directSeen.has(item.url)) continue;
+      directSeen.add(item.url);
+      directResults.push(item);
+      if (directResults.length >= limit) break;
     }
   }
 
