@@ -1003,3 +1003,40 @@ test("reads the selected Telegram group category and converts directory listings
     assert.equal(b.results[0].audience_label, "members");
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test("filters Telegram channels and post-feed URLs out of public group results", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li" && parsed.pathname === "/api/search") {
+      return json([
+        { title: "Education News Channel", url: "https://t.me/education_news", description: "Education updates · 200K subscribers." },
+        { title: "Education post", url: "https://t.me/s/education_news/123", description: "Education news post." },
+        { title: "Education Study Group", url: "https://t.me/education_study_group", description: "Education discussion group · 317,145 members." }
+      ]);
+    }
+    if (parsed.hostname === "www.bing.com") {
+      return new Response('<rss version="2.0"><channel></channel></rss>', {
+        status: 200, headers: { "content-type": "application/rss+xml" }
+      });
+    }
+    if (parsed.hostname === "telegroups.org") {
+      return new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    if (parsed.hostname === "www.telegram-groups.com") {
+      return new Response("<html></html>", { status: 200, headers: { "content-type": "text/html" } });
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=education&platform=telegram&type=group&limit=2",
+      origin
+    ));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://t.me/education_study_group");
+    assert.match(b.results[0].title, /group/i);
+  } finally { globalThis.fetch = originalFetch; }
+});
