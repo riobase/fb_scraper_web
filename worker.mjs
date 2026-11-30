@@ -1,5 +1,8 @@
 const ALLOWED_ORIGIN = "https://riobase.github.io";
 const SEARCH_ENDPOINT = "https://www.bing.com/search";
+const MAX_DIRECTORY_HTML_BYTES = 260000;
+const MAX_DIRECTORY_ANCHORS = 350;
+const MAX_CARD_CONTEXT_CHARS = 12000;
 
 const SEARCH_SCOPES = {
   "facebook:group": "site:facebook.com/groups",
@@ -344,11 +347,40 @@ function safePublicDirectoryUrl(value) {
   return parsed.href;
 }
 
+async function readResponseTextLimited(response, maxBytes) {
+  if (!response.body || typeof response.body.getReader !== "function") {
+    return (await response.text()).slice(0, maxBytes);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let output = "";
+  let totalBytes = 0;
+  try {
+    while (totalBytes < maxBytes) {
+      const part = await reader.read();
+      if (part.done) break;
+      const chunk = part.value || new Uint8Array(0);
+      const remaining = maxBytes - totalBytes;
+      const accepted = chunk.subarray(0, remaining);
+      totalBytes += accepted.byteLength;
+      output += decoder.decode(accepted, { stream: totalBytes < maxBytes });
+      if (chunk.byteLength > remaining) {
+        await reader.cancel();
+        break;
+      }
+    }
+    output += decoder.decode();
+    return output;
+  } finally {
+    try { reader.releaseLock(); } catch (_) {}
+  }
+}
+
 async function fetchPublicDirectoryHtml(sourceUrl) {
   sourceUrl = safePublicDirectoryUrl(sourceUrl);
   if (!sourceUrl) return "";
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 9000);
+  const timeout = setTimeout(() => controller.abort(), 7000);
   try {
     const response = await fetch(sourceUrl, {
       headers: {
@@ -363,7 +395,7 @@ async function fetchPublicDirectoryHtml(sourceUrl) {
     if (!response.ok) return "";
     const contentType = response.headers.get("content-type") || "";
     if (!/html|xhtml/i.test(contentType)) return "";
-    return (await response.text()).slice(0, 1500000);
+    return await readResponseTextLimited(response, MAX_DIRECTORY_HTML_BYTES);
   } catch (_) {
     return "";
   } finally {
@@ -382,7 +414,9 @@ function extractDestinationLinks(value) {
 
 
 function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
-  const source = decodeEntities(String(value || ""));
+  // Keep parsing work bounded even when a directory returns a very large page.
+  const source = decodeEntities(String(value || "").slice(0, MAX_DIRECTORY_HTML_BYTES));
+  const lowerSource = source.toLowerCase();
   const results = [];
   const seen = new Set();
   const addIfRelevant = function (rawUrl, evidence) {
@@ -394,51 +428,75 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
     results.push(resolved);
   };
 
-  // Directory cards often put a social URL in an icon while the account
-  // name and description sit beside it. Match against the nearest bounded
-  // listing block, not just the icon label and never the whole page.
-  for (const match of source.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)) {
+  // Inspect no more than a few hundred anchors and only a fixed-size window
+  // around each one. The previous implementation rescanned the entire page
+  // prefix for every anchor (quadratic work on large directory pages).
+  const anchorPattern = /<a\\b([^>]*)>([\\s\\S]*?)<\\/a\\s*>/gi;
+  let match;
+  let inspected = 0;
+  while ((match = anchorPattern.exec(source)) !== null && inspected < MAX_DIRECTORY_ANCHORS) {
+    inspected += 1;
     const attrs = match[1] || "";
-    const hrefMatch = attrs.match(/\bhref\s*=\s*(["'])(.*?)\1/i);
+    const hrefMatch = attrs.match(/\\bhref\\s*=\\s*(["'])(.*?)\\1/i);
     if (!hrefMatch) continue;
     const label = [
       stripMarkup(match[2]), getAttribute(attrs, "title"),
       getAttribute(attrs, "aria-label"), getAttribute(attrs, "alt")
     ].filter(Boolean).join(" ");
-    const before = source.slice(0, match.index);
-    const containers = Array.from(before.matchAll(/<(li|article|section|div)\b[^>]*>/gi));
+    const anchorEnd = match.index + match[0].length;
+    const windowStart = Math.max(0, match.index - MAX_CARD_CONTEXT_CHARS);
+    const before = source.slice(windowStart, match.index);
+    const lowerBefore = lowerSource.slice(windowStart, match.index);
     let evidence = label;
-    for (let i = containers.length - 1; i >= 0; i--) {
-      const container = containers[i];
-      const tag = container[1].toLowerCase();
-      const tail = source.slice(container.index);
-      const close = new RegExp("</" + tag + "\\s*>", "i").exec(tail);
-      if (!close) continue;
-      // Ignore containers that already closed before this anchor; otherwise
-      // a footer icon could inherit the previous card's topic evidence.
-      if (close.index + close[0].length <= match.index - container.index) continue;
-      const block = tail.slice(0, close.index + close[0].length);
+    let bestStart = -1;
+    let bestEnd = -1;
+
+    // Find the nearest still-open listing container without scanning any
+    // content before the bounded look-behind window.
+    for (const tag of ["li", "article", "section", "div"]) {
+      const openIndex = lowerBefore.lastIndexOf("<" + tag);
+      if (openIndex < 0) continue;
+      const nextChar = lowerBefore[openIndex + tag.length + 1] || "";
+      if (nextChar && !/[\\s>]/.test(nextChar)) continue;
+      const closeBefore = lowerBefore.lastIndexOf("</" + tag);
+      if (openIndex <= closeBefore) continue;
+      const absoluteStart = windowStart + openIndex;
+      const openEnd = source.indexOf(">", absoluteStart);
+      if (openEnd < 0 || openEnd - absoluteStart > 1200) continue;
+      const openingTag = source.slice(absoluteStart, openEnd + 1);
       const cardLike = tag === "li" || tag === "article" || tag === "section" ||
-        /class\s*=\s*["'][^"']*(?:card|item|result|listing|entry|profile|channel|group)[^"']*["']/i.test(container[0]);
-      if (cardLike && block.length <= 12000) {
-        evidence = stripMarkup(block);
-        break;
-      }
+        /class\\s*=\\s*(["'])[^"']*(?:card|item|result|listing|entry|profile|channel|group)[^"']*\\1/i.test(openingTag);
+      if (!cardLike || absoluteStart < bestStart) continue;
+      const closeStart = lowerSource.indexOf("</" + tag, anchorEnd);
+      if (closeStart < 0 || closeStart - absoluteStart > MAX_CARD_CONTEXT_CHARS) continue;
+      const closeEnd = source.indexOf(">", closeStart);
+      if (closeEnd < 0) continue;
+      bestStart = absoluteStart;
+      bestEnd = closeEnd + 1;
+    }
+
+    if (bestStart >= 0 && bestEnd > bestStart) {
+      evidence = stripMarkup(source.slice(bestStart, bestEnd));
     }
     addIfRelevant(decodeEntities(hrefMatch[2]), evidence);
   }
 
-  // Plain-text directory extracts have no anchor structure; use only a
-  // short local window around each URL as evidence.
-  if (!/<a\b/i.test(source)) {
-    for (const match of source.matchAll(/https?:\/\/[^\s<>"')\]]+/g)) {
-      const raw = match[0].replace(/[.,;:!?]+$/g, "");
-      const nearby = stripMarkup(source.slice(Math.max(0, match.index - 220), Math.min(source.length, match.index + raw.length + 220)));
+  // Plain-text directory extracts have no anchor structure; use only a short
+  // local window and the same bounded input limit.
+  if (!/<a\\b/i.test(source)) {
+    const urlPattern = /https?:\\/\\/[^\\s<>"')\\]]+/g;
+    let urlMatch;
+    let plainCount = 0;
+    while ((urlMatch = urlPattern.exec(source)) !== null && plainCount < MAX_DIRECTORY_ANCHORS) {
+      plainCount += 1;
+      const raw = urlMatch[0].replace(/[.,;:!?]+$/g, "");
+      const nearby = stripMarkup(source.slice(Math.max(0, urlMatch.index - 220), Math.min(source.length, urlMatch.index + raw.length + 220)));
       addIfRelevant(raw, nearby);
     }
   }
   return results;
 }
+
 function extractGoogleResults(html) {
   const source = String(html || "");
   if (/\/sorry\/|unusual traffic|captcha/i.test(source)) throw new Error("Google search challenged this request");
@@ -906,7 +964,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
   // Social profiles and groups are often linked from indexed directories and
   // creator roundups rather than indexed as standalone pages. Read those
   // already-indexed pages and extract only canonical links on the requested platform.
-  const contextLimit = Math.min(4, Math.max(2, Math.ceil(limit / 75)));
+  const contextLimit = Math.min(2, Math.max(1, Math.ceil(limit / 75)));
   const sourceBatch = sourcePages.slice(0, contextLimit);
   const htmlPages = await Promise.all(sourceBatch.map(async function (source) {
     return { source, html: await fetchPublicDirectoryHtml(source.url) };
@@ -958,30 +1016,32 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     const providers = isPlatformScopedQuery(query)
       ? ["google", "jina-google", "jina-brave", "searxng"]
       : ["google", "bing", "jina-google", "jina-brave", "searxng"];
-    const fallbackBatches = await Promise.all(providers.map(async function (provider) {
+    const fallbackDirectoryPages = [];
+    const fallbackDirectorySeen = new Set();
+    for (const provider of providers) {
+      let pageResults = [];
       try {
-        const pageResults = await fetchFallbackSearchPage(provider, query);
+        pageResults = await fetchFallbackSearchPage(provider, query);
         if (Array.isArray(diagnostics)) diagnostics.push({
           provider: provider, status: "ok", result_count: pageResults.length,
           samples: pageResults.slice(0, 5).map(function (item) {
             return { title: String(item.title || "").slice(0, 180), url: String(item.url || "").slice(0, 300), snippet: String(item.snippet || "").slice(0, 240) };
           })
         });
-        return pageResults;
       } catch (error) {
-        if (Array.isArray(diagnostics)) diagnostics.push({ provider: provider, status: "error", result_count: 0, detail: String(error && error.message ? error.message : "Search request failed").slice(0, 160) });
-        return [];
+        if (Array.isArray(diagnostics)) diagnostics.push({
+          provider: provider, status: "error", result_count: 0,
+          detail: String(error && error.message ? error.message : "Search request failed").slice(0, 160)
+        });
+        continue;
       }
-    }));
-    const fallbackDirectoryPages = [];
-    const fallbackDirectorySeen = new Set();
-    for (const pageResults of fallbackBatches) {
+
       for (const item of pageResults) {
         const canonical = allowedDestinationUrl(item.url, platform, targetType);
         if (canonical && topicMatches(relevanceQuery, item.title, item.snippet) && !directSeen.has(canonical)) {
           directSeen.add(canonical);
           directResults.push({ title: String(item.title || canonical).slice(0, 240), url: canonical, snippet: String(item.snippet || "").slice(0, 600) });
-        } else if (!canonical && topicMatches(relevanceQuery, item.title, item.snippet)) {
+        } else if (!canonical && topicMatches(relevanceQuery, item.title, item.snippet) && fallbackDirectoryPages.length < 8) {
           const sourceUrl = safePublicDirectoryUrl(item.url);
           if (sourceUrl && !fallbackDirectorySeen.has(sourceUrl)) {
             fallbackDirectorySeen.add(sourceUrl);
@@ -992,14 +1052,13 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
             });
           }
         }
-        if (directResults.length >= limit) break;
       }
       if (directResults.length >= limit) break;
     }
 
     // Fetch the strongest matching directory pages concurrently; never add
     // the directory itself as a destination, only its validated social links.
-    const directoryLimit = Math.min(3, Math.max(1, Math.ceil(limit / 75)));
+    const directoryLimit = Math.min(2, Math.max(1, Math.ceil(limit / 75)));
     const directoryHtml = await Promise.all(fallbackDirectoryPages.slice(0, directoryLimit).map(async function (source) {
       return { source, html: await fetchPublicDirectoryHtml(source.url) };
     }));
