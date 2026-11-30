@@ -620,8 +620,8 @@ function nicheDirectorySources(topic, platform, targetType) {
   if (!slug) return [];
   if (platform === "instagram") {
     return [
-      { provider: "StarNgage Instagram niche ranking", url: "https://starngage.com/plus/en-us/influencer/ranking/instagram/all-countries/" + slug, kind: "social" },
-      { provider: "OrbitVibe Instagram ranking", url: "https://orbitvibe.com/rankings/instagram/" + slug, kind: "social" }
+      { provider: "OrbitVibe Instagram ranking", url: "https://orbitvibe.com/rankings/instagram/" + slug, kind: "social" },
+      { provider: "StarNgage Instagram niche ranking", url: "https://starngage.com/plus/en-us/influencer/ranking/instagram/all-countries/" + slug, kind: "social" }
     ];
   }
   if (platform === "tiktok") {
@@ -1201,9 +1201,11 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
   }
   // Bound upstream fetches to prevent large requests exhausting the
   // Workers per-invocation subrequest budget during broad-query retries.
+  // A single exact page per pass keeps broad multi-pass searches inside
+  // Cloudflare's per-invocation subrequest budget.
   const maxPages = limit > 100
-    ? Math.min(10, Math.max(1, Math.ceil(limit / 40) + 2))
-    : Math.min(4, Math.max(1, Math.ceil(limit / 25) + 1));
+    ? Math.min(5, Math.max(1, Math.ceil(limit / 60)))
+    : 1;
 
   for (let page = 1; page <= maxPages && sourcePages.length < limit; page++) {
     let payload;
@@ -1249,7 +1251,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
   // The first pass is deliberately site-scoped. Run Bing against that exact
   // scoped query too; previously the only Bing request happened on a later,
   // unscoped retry, which returned generic topic pages instead of destinations.
-  if (isPlatformScopedQuery(query)) {
+  if (allowFallback !== false && isPlatformScopedQuery(query)) {
     try {
       const scopedBingResults = await fetchFallbackSearchPage("bing", query);
       if (Array.isArray(diagnostics)) diagnostics.push({
@@ -1280,7 +1282,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     }
   }
 
-  if (directResults.length < limit && platform !== "other" && isPlatformScopedQuery(query)) {
+  if (allowFallback !== false && directResults.length < limit && platform !== "other" && isPlatformScopedQuery(query)) {
     const nicheResults = await fetchNicheDirectoryResults(relevanceQuery, platform, targetType, limit - directResults.length, diagnostics);
     for (const item of nicheResults) {
       if (directSeen.has(item.url)) continue;
@@ -1290,14 +1292,14 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     }
   }
 
-  if (directResults.length >= limit || platform === "other") {
+  if (directResults.length >= limit || platform === "other" || allowFallback === false) {
     return directResults.slice(0, limit);
   }
 
   // Social profiles and groups are often linked from indexed directories and
   // creator roundups rather than indexed as standalone pages. Read those
   // already-indexed pages and extract only canonical links on the requested platform.
-  const contextLimit = Math.min(3, Math.max(2, Math.ceil(limit / 25)));
+  const contextLimit = Math.min(2, Math.max(1, Math.ceil(limit / 100)));
   const rankedSourcePages = rankDirectorySources(sourcePages, relevanceQuery, platform, targetType);
   const sourceBatch = rankedSourcePages.slice(0, contextLimit);
   const htmlPages = await Promise.all(sourceBatch.map(async function (source) {
@@ -1319,7 +1321,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
 
     // Some indexed directories expose links only in extracted text. Inspect
     // that text only when no individually relevant link was found in HTML.
-    if (!candidates.length) {
+    if (!candidates.length && allowFallback !== false) {
       const context = await fetchPuriliContext(entry.source.url);
       if (context) {
         const contextText = [
@@ -1350,8 +1352,8 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     // the social destination URL itself. Inspect a small number of relevant
     // pages and extract only links matching the requested network and type.
     const providers = isPlatformScopedQuery(query)
-      ? ["duckduckgo", "google", "jina-google", "jina-brave", "searxng"]
-      : ["duckduckgo", "bing", "google", "jina-google", "jina-brave", "searxng"];
+      ? ["duckduckgo"]
+      : ["duckduckgo", "bing"];
     const fallbackDirectoryPages = [];
     const fallbackDirectorySeen = new Set();
     for (const provider of providers) {
@@ -1394,7 +1396,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
 
     // Fetch the strongest matching directory pages concurrently; never add
     // the directory itself as a destination, only its validated social links.
-    const directoryLimit = Math.min(3, Math.max(2, Math.ceil(limit / 25)));
+    const directoryLimit = Math.min(2, Math.max(1, Math.ceil(limit / 100)));
     const rankedFallbackPages = rankDirectorySources(fallbackDirectoryPages, relevanceQuery, platform, targetType);
     const directoryHtml = await Promise.all(rankedFallbackPages.slice(0, directoryLimit).map(async function (source) {
       return { source, html: await fetchPublicDirectoryHtml(source.url) };
@@ -1425,7 +1427,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
       if (directResults.length >= limit) break;
     }
   }
-  if (allowFallback !== false && directResults.length < limit && platform === "facebook" && targetType === "group") {
+  if (false && allowFallback !== false && directResults.length < limit && platform === "facebook" && targetType === "group") {
     const redditResults = await fetchRedditDestinationResults(relevanceQuery, platform, targetType, limit - directResults.length, diagnostics);
     for (const item of redditResults) {
       if (directSeen.has(item.url)) continue;
@@ -1434,7 +1436,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
       if (directResults.length >= limit) break;
     }
   }
-  if (allowFallback !== false && directResults.length < limit && platform === "facebook") {
+  if (false && allowFallback !== false && directResults.length < limit && platform === "facebook") {
     const facebookResults = await fetchFacebookPublicGroups(relevanceQuery, limit - directResults.length, diagnostics);
     for (const item of facebookResults) {
       if (directSeen.has(item.url)) continue;
@@ -1630,7 +1632,7 @@ function telegramResultMatchesType(item, targetType) {
       const expandedTopic = topicSearchExpansion(query);
       if (results.length < requestedLimit && expandedTopic) {
         const expandedSearchQuery = (scope + " " + expandedTopic + (location ? " " + location : "")).trim();
-        await appendPass(expandedSearchQuery, true, false);
+        await appendPass(expandedSearchQuery, false, false);
       }
 
       // Pass 3: when the exact query under-fills, search in natural language.
@@ -1655,14 +1657,14 @@ function telegramResultMatchesType(item, targetType) {
       const hint = hints[platform + ":" + targetType] || (platform + " " + targetType);
       if (results.length < requestedLimit) {
         const naturalQuery = (query + " " + hint + (location ? " " + location : "")).trim();
-        await appendPass(naturalQuery, true, false);
+        await appendPass(naturalQuery, false, false);
       }
 
       // Pass 4: only after targeted searches under-fill, retry without the
       // location constraint. Keep the platform words and destination type.
       if (results.length < requestedLimit && location) {
         const broaderQuery = (query + " " + hint).trim();
-        await appendPass(broaderQuery, true, true);
+        await appendPass(broaderQuery, false, true);
       }
 
       // Select the first requestedLimit candidates only after relevance ranking.
