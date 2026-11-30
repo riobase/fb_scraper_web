@@ -624,8 +624,8 @@ function nicheDirectorySources(topic, platform, targetType) {
   if (platform === "tiktok") {
     return [
       { provider: "IQFluence TikTok topic creators", url: "https://iqfluence.io/public/top-influencers/" + slug + "-influencers", kind: "tiktok-leaderboard" },
-      { provider: "Buzzlytics TikTok niche leaderboard", url: "https://www.buzzlytics.com/top/tiktok/" + slug, kind: "tiktok-leaderboard" },
-      { provider: "TokPortal TikTok niche leaderboard", url: "https://www.tokportal.com/data/tiktok-top-accounts-by-niche/" + slug, kind: "tiktok-leaderboard" }
+      { provider: "TokPortal TikTok niche leaderboard", url: "https://www.tokportal.com/data/tiktok-top-accounts-by-niche/" + slug, kind: "tiktok-leaderboard" },
+      { provider: "Buzzlytics TikTok niche leaderboard", url: "https://www.buzzlytics.com/top/tiktok/" + slug, kind: "tiktok-leaderboard" }
     ];
   }
   if (platform === "telegram" && (targetType === "group" || targetType === "channel")) {
@@ -776,24 +776,65 @@ function extractBoundedCardText(source, position, maxChars) {
 
 function extractTikTokLeaderboard(value, baseUrl, topicQuery) {
   const source = decodeEntities(String(value || "").slice(0, MAX_DIRECTORY_HTML_BYTES));
+  const lowerSource = source.toLowerCase();
   const results = [];
   const seen = new Set();
-  const add = function (handle, cardText, heading) {
+
+  const headingCardAt = function (position) {
+    let start = -1;
+    let tagName = "";
+    for (const tag of ["h3", "h2", "h4"]) {
+      const candidate = lowerSource.lastIndexOf("<" + tag, position);
+      if (candidate > start && candidate >= 0 && position - candidate <= MAX_CARD_CONTEXT_CHARS) {
+        start = candidate;
+        tagName = tag;
+      }
+    }
+    if (start >= 0) {
+      let end = source.length;
+      for (const tag of ["h2", "h3", "h4"]) {
+        const next = lowerSource.indexOf("<" + tag, position + 1);
+        if (next >= 0 && next < end) end = next;
+      }
+      if (end - start <= MAX_CARD_CONTEXT_CHARS) {
+        const block = source.slice(start, end);
+        const nameMatch = block.match(new RegExp("<" + tagName + "\\b[^>]*>([\\s\\S]*?)</" + tagName + "\\s*>", "i"));
+        return {
+          text: stripMarkup(block),
+          title: nameMatch ? stripMarkup(nameMatch[1]) : ""
+        };
+      }
+    }
+    return { text: extractBoundedCardText(source, position, MAX_CARD_CONTEXT_CHARS), title: "" };
+  };
+
+  const countForHandle = function (cardText, handle) {
+    const explicit = parseAudienceCount(cardText);
+    if (explicit !== null) return explicit;
+    const escaped = String(handle || "").replace(/[.]/g, "\\.");
+    const match = String(cardText || "").match(new RegExp("@" + escaped + "\\s+([\\d][\\d,.]*)\\s*(k|m|b)?\\b", "i"));
+    if (!match) return null;
+    const amount = Number(match[1].replace(/,/g, ""));
+    const suffix = String(match[2] || "").toLowerCase();
+    const scale = suffix === "k" ? 1000 : suffix === "m" ? 1000000 : suffix === "b" ? 1000000000 : 1;
+    const count = amount * scale;
+    return Number.isFinite(count) && count >= 0 && count <= 10000000000 ? Math.round(count) : null;
+  };
+
+  const add = function (handle, card, preferredTitle) {
     handle = String(handle || "").replace(/^@/, "").trim();
     if (!/^[A-Za-z0-9._]{2,24}$/.test(handle)) return;
     const canonical = "https://www.tiktok.com/@" + handle;
     if (seen.has(canonical)) return;
-    const title = stripMarkup(heading || "") || ("@" + handle);
-    const snippet = stripMarkup(cardText || "");
-    // The topic/category landing page is a trusted niche listing, but require
-    // profile-card evidence too; this prevents arbitrary social handles in a footer.
+    const title = stripMarkup(preferredTitle || card.title || ("@" + handle));
+    const snippet = stripMarkup(card.text || "");
     if (!topicMatches(topicQuery, title, snippet)) return;
     seen.add(canonical);
     results.push({
-      title: title.slice(0, 240),
+      title: (title || ("@" + handle)).slice(0, 240),
       url: canonical,
       snippet: snippet.slice(0, 600),
-      audience_count: parseAudienceCount(snippet)
+      audience_count: countForHandle(snippet, handle)
     });
   };
 
@@ -823,29 +864,29 @@ function extractTikTokLeaderboard(value, baseUrl, topicQuery) {
       if (match) handle = match[1];
     }
     if (!handle) continue;
-    const cardText = extractBoundedCardText(source, anchor.index, MAX_CARD_CONTEXT_CHARS);
-    const headingMatch = cardText.match(/<h[1-4]\b[^>]*>([\s\S]*?)<\/h[1-4]\s*>/i);
-    const title = headingMatch ? stripMarkup(headingMatch[1]) : stripMarkup(anchor[2]);
-    add(handle, cardText, title);
+    const card = headingCardAt(anchor.index);
+    const bounded = extractBoundedCardText(source, anchor.index, MAX_CARD_CONTEXT_CHARS);
+    if (card.text.length < 100 && bounded.length > card.text.length) card.text = bounded;
+    add(handle, card, stripMarkup(anchor[2]));
   }
 
-  // IQFluence creator cards render TikTok handles as text, not as profile links.
-  // Only accept @handles preceded by whitespace/punctuation (not email domains).
+  // Some creator pages render handles as text, not profile links. The previous
+  // profile heading bounds the card and keeps the follower total with its owner.
   const mentionPattern = /(^|[\s>])@([A-Za-z0-9._]{2,24})(?![A-Za-z0-9._])/gm;
   let mention;
   while ((mention = mentionPattern.exec(source)) !== null && inspected < MAX_DIRECTORY_ANCHORS) {
     inspected += 1;
     const handle = mention[2];
     const mentionStart = mention.index + mention[1].length;
-    const cardText = extractBoundedCardText(source, mentionStart, MAX_CARD_CONTEXT_CHARS);
-    const before = source.slice(0, mentionStart);
-    const headings = Array.from(before.matchAll(/<h[2-4]\b[^>]*>([\s\S]*?)<\/h[2-4]\s*>/gi));
-    const title = headings.length ? stripMarkup(headings[headings.length - 1][1]) : ("@" + handle);
-    add(handle, cardText, title);
+    const card = headingCardAt(mentionStart);
+    if (!card.title) {
+      const bounded = extractBoundedCardText(source, mentionStart, MAX_CARD_CONTEXT_CHARS);
+      if (bounded.length > card.text.length) card.text = bounded;
+    }
+    add(handle, card, card.title);
   }
   return results;
 }
-
 async function fetchNicheDirectoryResults(topic, platform, targetType, limit, diagnostics) {
   const sources = nicheDirectorySources(topic, platform, targetType);
   const results = [];
@@ -1682,6 +1723,9 @@ export default {
     }
 
     let searchQuery = (scope + " " + query + (location ? " " + location : "")).trim();
+    if (platform === "telegram") searchQuery += targetType === "group"
+      ? " group community join"
+      : " channel subscribers";
     if (platform === "facebook" && targetType === "page") searchQuery += " -site:facebook.com/groups";
 
     try {
