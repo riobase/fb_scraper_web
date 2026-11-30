@@ -1451,7 +1451,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
     }
   }
 
-  if (directResults.length >= limit || platform === "other" || allowFallback === false) {
+  if (directResults.length >= limit || platform === "other") {
     return directResults.slice(0, limit);
   }
 
@@ -1480,7 +1480,7 @@ async function searchPublicWeb(query, limit, platform, targetType, topicQuery, d
 
     // Some indexed directories expose links only in extracted text. Inspect
     // that text only when no individually relevant link was found in HTML.
-    if (!candidates.length && allowFallback !== false) {
+    if (!candidates.length) {
       const context = await fetchPuriliContext(entry.source.url);
       if (context) {
         const contextText = [
