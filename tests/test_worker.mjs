@@ -935,3 +935,71 @@ test("parses DuckDuckGo result anchors and extracts platform profiles", async ()
     assert.ok(b.search_sources.providers.some((item) => item.provider === "duckduckgo" && item.successful_calls > 0));
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test("uses the TikTok niche leaderboard directly and keeps its follower counts", async () => {
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li") return json([]);
+    if (parsed.hostname === "www.bing.com") {
+      return new Response('<rss version="2.0"><channel></channel></rss>', {
+        status: 200, headers: { "content-type": "application/rss+xml" }
+      });
+    }
+    if (parsed.hostname === "www.buzzlytics.com") {
+      return new Response(
+        '<html><table><tr><td><a href="https://www.tiktok.com/@teacherone">Teacher One @teacherone</a></td><td>Education teacher · 1.2M followers</td></tr><tr><td><a href="https://www.tiktok.com/@teachertwo">Teacher Two @teachertwo</a></td><td>Education tutor · 250K followers</td></tr></table></html>',
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=education&platform=tiktok&type=profile&limit=2",
+      origin
+    ));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(b.returned, 2);
+    assert.equal(b.results[0].url, "https://www.tiktok.com/@teacherone");
+    assert.equal(b.results[0].audience_count, 1200000);
+    assert.equal(b.results[1].audience_count, 250000);
+    assert.equal(b.ranking.follower_counts_used, true);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("reads the selected Telegram group category and converts directory listings to t.me links", async () => {
+  let requestedDirectory;
+  globalThis.fetch = async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "puri.li") return json([]);
+    if (parsed.hostname === "www.bing.com") {
+      return new Response('<rss version="2.0"><channel></channel></rss>', {
+        status: 200, headers: { "content-type": "application/rss+xml" }
+      });
+    }
+    if (parsed.hostname === "telegroups.org") {
+      requestedDirectory = parsed;
+      return new Response(
+        '<html><div class="result-card"><a href="/groups/%40study_community">Study Community @study_community</a><p>Education study and learning discussion</p><span>317,145 Education</span></div><div class="result-card"><a href="/channels/%40edu_updates">Education Updates @edu_updates</a><p>Education news channel</p><span>90,000 Education</span></div></html>',
+        { status: 200, headers: { "content-type": "text/html" } }
+      );
+    }
+    throw new Error("Unexpected URL " + url);
+  };
+  try {
+    const r = await worker.fetch(new Request(
+      "https://worker.example/api/discover?q=education&platform=telegram&type=group&limit=2",
+      origin
+    ));
+    const b = await r.json();
+    assert.equal(r.status, 200);
+    assert.equal(requestedDirectory.pathname, "/category/Education");
+    assert.equal(requestedDirectory.searchParams.get("type"), "GROUP");
+    assert.equal(b.returned, 1);
+    assert.equal(b.results[0].url, "https://t.me/study_community");
+    assert.equal(b.results[0].audience_count, 317145);
+    assert.equal(b.results[0].audience_label, "members");
+  } finally { globalThis.fetch = originalFetch; }
+});
