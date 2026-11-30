@@ -1,8 +1,8 @@
 const ALLOWED_ORIGIN = "https://riobase.github.io";
 const SEARCH_ENDPOINT = "https://www.bing.com/search";
-const MAX_DIRECTORY_HTML_BYTES = 260000;
-const MAX_DIRECTORY_ANCHORS = 350;
-const MAX_CARD_CONTEXT_CHARS = 12000;
+const MAX_DIRECTORY_HTML_BYTES = 180000;
+const MAX_DIRECTORY_ANCHORS = 180;
+const MAX_CARD_CONTEXT_CHARS = 8000;
 
 const SEARCH_SCOPES = {
   "facebook:group": "site:facebook.com/groups",
@@ -466,7 +466,7 @@ function extractRelevantDestinationLinks(value, baseUrl, topicQuery) {
       const openingTag = source.slice(absoluteStart, openEnd + 1);
       const cardLike = tag === "li" || tag === "article" || tag === "section" ||
         /class\s*=\s*(["'])[^"']*(?:card|item|result|listing|entry|profile|channel|group)[^"']*\1/i.test(openingTag);
-      if (!cardLike || absoluteStart < bestStart) continue;
+      if (!cardLike || absoluteStart <= bestStart) continue;
       const closeStart = lowerSource.indexOf("</" + tag, anchorEnd);
       if (closeStart < 0 || closeStart - absoluteStart > MAX_CARD_CONTEXT_CHARS) continue;
       const closeEnd = source.indexOf(">", closeStart);
