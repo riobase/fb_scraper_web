@@ -917,7 +917,7 @@ async function fetchNicheDirectoryResults(topic, platform, targetType, limit, di
       const rawUrl = typeof candidate === "string" ? candidate : candidate.url;
       const canonical = allowedDestinationUrl(rawUrl, platform, targetType);
       if (!canonical || seen.has(canonical)) continue;
-      if (platform === "telegram" && /\\/DirectoryTGApp$/i.test(new URL(canonical).pathname)) continue;
+      if (platform === "telegram" && /\/DirectoryTGApp$/i.test(new URL(canonical).pathname)) continue;
       seen.add(canonical);
       results.push({
         title: (candidate && candidate.title) || canonical,
