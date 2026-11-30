@@ -712,7 +712,7 @@ function extractTeleGroupsDirectory(value, baseUrl, topicQuery, targetType) {
       // look-behind, keep the anchor and read forward only to its next card
       // boundary so the title, description and audience total stay together.
       const tail = source.slice(anchorEnd, Math.min(source.length, anchorEnd + MAX_CARD_CONTEXT_CHARS));
-      const boundary = /<\\/(?:li|article|section|div|tr)\\s*>/i.exec(tail);
+      const boundary = /<\/(?:li|article|section|div|tr)\s*>/i.exec(tail);
       const fallbackEnd = boundary ? anchorEnd + boundary.index : Math.min(source.length, anchorEnd + 600);
       cardText = stripMarkup(source.slice(match.index, fallbackEnd));
     }
