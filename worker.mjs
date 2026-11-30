@@ -5,15 +5,12 @@ const MAX_DIRECTORY_ANCHORS = 180;
 const MAX_CARD_CONTEXT_CHARS = 8000;
 
 const SEARCH_SCOPES = {
-  // Include high-signal public niche directories alongside native profile
-  // domains. Their pages expose direct profile links and sometimes public
-  // follower/member counts which native search snippets omit.
-  "facebook:group": "(site:facebook.com/groups OR site:groupfinderhub.pages.dev)",
+  "facebook:group": "site:facebook.com/groups",
   "facebook:page": "site:facebook.com -site:facebook.com/groups",
-  "instagram:profile": "(site:instagram.com OR site:starngage.com/plus/en-us/influencer/ranking/instagram OR site:orbitvibe.com/rankings/instagram)",
-  "tiktok:profile": "(site:tiktok.com OR site:tokportal.com/data/tiktok-top-accounts-by-niche OR site:buzzlytics.com/top/tiktok OR site:iqfluence.io/public/top-influencers)",
-  "telegram:group": "(site:t.me OR site:telegram-groups.com OR site:telegroups.org/category OR site:directorytg.com/en/groups)",
-  "telegram:channel": "(site:t.me OR site:tgstat.com/ratings/channels OR site:telegroups.org/category)",
+  "instagram:profile": "site:instagram.com",
+  "tiktok:profile": "site:tiktok.com",
+  "telegram:group": "site:t.me",
+  "telegram:channel": "site:t.me",
   "x:profile": "(site:x.com OR site:twitter.com) -inurl:/status/ -inurl:/i/communities/",
   "x:community": "site:x.com/i/communities",
   "linkedin:page": "site:linkedin.com/company",
