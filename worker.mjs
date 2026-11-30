@@ -1567,7 +1567,7 @@ export default {
     if (platform === "facebook" && targetType === "page") searchQuery += " -site:facebook.com/groups";
 
     try {
-      const candidateLimit = Math.min(300, requestedLimit * 5);
+      const candidateLimit = Math.min(300, requestedLimit * 3);
 function telegramResultMatchesType(item, targetType) {
   const title = String(item && item.title || "");
   const snippet = String(item && item.snippet || "");
