@@ -648,9 +648,8 @@ function parseTeleGroupsAudienceCount(text, topicQuery) {
   // label on each listing card (for example, "317,145 Education").
   const topic = String(topicQuery || "").trim();
   if (!topic) return null;
-  const escaped = topic.split("").map(function (character) {
+  const escaped = topic.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
     return "\\.^$|?*+()[]{}".includes(character) ? "\\" + character : character;
-  }).join("");
   const match = String(text || "").match(new RegExp("\\b([\\d][\\d,]{3,})\\s+" + escaped + "\\b", "i"));
   if (!match) return null;
   const count = Number(match[1].replace(/,/g, ""));
@@ -663,7 +662,7 @@ function extractTeleGroupsDirectory(value, baseUrl, topicQuery, targetType) {
   const results = [];
   const seen = new Set();
   const expectedPath = targetType === "group" ? "groups" : "channels";
-  const anchors = /<a\\b([^>]*)>([\\s\\S]*?)<\\/a\\s*>/gi;
+  const anchors = /<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi;
   let match;
   let inspected = 0;
   while ((match = anchors.exec(source)) !== null && inspected < MAX_DIRECTORY_ANCHORS) {
@@ -675,7 +674,7 @@ function extractTeleGroupsDirectory(value, baseUrl, topicQuery, targetType) {
     if (parsed.hostname.toLowerCase() !== "telegroups.org") continue;
     let path = "";
     try { path = decodeURIComponent(parsed.pathname); } catch (_) { path = parsed.pathname; }
-    const handleMatch = path.match(/^\\/(groups|channels)\\/@?([A-Za-z0-9_]{5,32})\\/?$/i);
+    const handleMatch = path.match(/^\/(groups|channels)\/@?([A-Za-z0-9_]{5,32})\/?$/i);
     if (!handleMatch || handleMatch[1].toLowerCase() !== expectedPath) continue;
     const handle = handleMatch[2];
     const canonical = "https://t.me/" + handle;
@@ -708,7 +707,7 @@ function extractTeleGroupsDirectory(value, baseUrl, topicQuery, targetType) {
     }
     // The URL is a category-specific group/channel listing; the topical page
     // itself supplies the topic classification, even when a card omits it.
-    if (!topicMatches(topicQuery, cardText, "") && !/\\/category\\//i.test(baseUrl)) continue;
+    if (!topicMatches(topicQuery, cardText, "") && !/\/category\//i.test(baseUrl)) continue;
     seen.add(canonical);
     results.push({
       title: (stripMarkup(match[2]) || handle).slice(0, 240),
