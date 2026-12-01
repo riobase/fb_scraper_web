@@ -1714,20 +1714,15 @@ async function publishTelegram(job, env) {
 
 async function scheduleApi(request, env, url, origin) {
   if (!env || !env.SCHEDULES_DB) return responseJson({ error: "Persistent schedule database is not configured." }, 503, origin);
-  const expected = String(env.SCHEDULE_API_KEY || "");
-  const supplied = String(request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-  if (!expected) return responseJson({ error: "Scheduler authentication is not configured." }, 503, origin);
-  const expectedHash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(expected));
-  const suppliedHash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(supplied));
-  const a = new Uint8Array(expectedHash), b = new Uint8Array(suppliedHash);
-  let mismatch = a.length ^ b.length;
-  for (let i = 0; i < a.length; i++) mismatch |= a[i] ^ (b[i] || 0);
-  if (mismatch) return responseJson({ error: "Unauthorized." }, 401, origin);
+  const supplied = String(request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  if (!/^[A-Za-z0-9_-]{43,128}$/.test(supplied)) return responseJson({ error: "This browser has no valid schedule access token. Refresh the app to create one." }, 401, origin);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(supplied));
+  const ownerId = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
   if (request.method === "GET") {
     const result = await env.SCHEDULES_DB.prepare(
-      "SELECT id, title, body, network, target_url, scheduled_at, status, created_at, due_at, last_error, attempts, claimed_at, published_at, platform_message_id FROM schedule_jobs ORDER BY scheduled_at ASC LIMIT 200"
-    ).all();
+      "SELECT id, title, body, network, target_url, scheduled_at, status, created_at, due_at, last_error, attempts, claimed_at, published_at, platform_message_id FROM schedule_jobs WHERE owner_id=? ORDER BY scheduled_at ASC LIMIT 200"
+    ).bind(ownerId).all();
     return responseJson({ schedules: result.results || [] }, 200, origin);
   }
   if (request.method === "POST") {
@@ -1737,39 +1732,39 @@ async function scheduleApi(request, env, url, origin) {
     const body = String(payload.body || "").trim().slice(0, 10000);
     const network = String(payload.network || "").toLowerCase();
     const targetUrl = String(payload.target_url || "").trim().slice(0, 1000);
-    const allowedNetworks = new Set(["facebook", "instagram", "tiktok", "telegram", "x", "linkedin", "youtube", "pinterest"]);
     let target;
     try { target = new URL(targetUrl); } catch (_) { target = null; }
     const when = String(payload.scheduled_at || "");
     const parsed = new Date(when);
-    if ((!title && !body) || !allowedNetworks.has(network) || !target || target.protocol !== "https:" ||
-        !when || Number.isNaN(parsed.getTime()) || !/(Z|[+-]\d\d:\d\d)$/i.test(when)) {
-      return responseJson({ error: "Provide post text, a supported platform, an HTTPS destination, and a timezone-aware scheduled_at." }, 400, origin);
+    if ((!title && !body) || !when || Number.isNaN(parsed.getTime()) || !/(Z|[+-]\d\d:\d\d)$/i.test(when) || parsed.getTime() <= Date.now()) {
+      return responseJson({ error: "Provide post text and a future timezone-aware scheduled_at." }, 400, origin);
     }
-    if (network === "telegram" && !telegramUsernameFromUrl(target.href)) {
+    if (network !== "telegram") {
+      return responseJson({ error: "Automatic publishing is currently implemented only for Telegram. This destination cannot be automatically published." }, 422, origin);
+    }
+    if (!env.TELEGRAM_BOT_TOKEN) {
+      return responseJson({ error: "Telegram publishing is not enabled on this Worker. Configure the TELEGRAM_BOT_TOKEN secret first." }, 503, origin);
+    }
+    if (!telegramUsernameFromUrl(target && target.href)) {
       return responseJson({ error: "Telegram scheduled publishing requires a public t.me username URL. Private invite links cannot be published to by a bot." }, 400, origin);
     }
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     await env.SCHEDULES_DB.prepare(
-      "INSERT INTO schedule_jobs (id,title,body,network,target_url,scheduled_at,status,created_at) VALUES (?,?,?,?,?,?,?,?)"
-    ).bind(id, title || "Untitled post", body, network, target.href, parsed.toISOString(), "scheduled", now).run();
-    return responseJson({
-      ok: true, id, status: "scheduled", scheduled_at: parsed.toISOString(),
-      publisher_ready: network === "telegram" ? !!env.TELEGRAM_BOT_TOKEN : false
-    }, 201, origin);
+      "INSERT INTO schedule_jobs (id,title,body,network,target_url,scheduled_at,status,created_at,owner_id) VALUES (?,?,?,?,?,?,?,?,?)"
+    ).bind(id, title, body, network, target.href, parsed.toISOString(), "scheduled", now, ownerId).run();
+    return responseJson({ ok: true, id, status: "scheduled", scheduled_at: parsed.toISOString(), publisher_ready: true }, 201, origin);
   }
   if (request.method === "DELETE") {
     const id = url.pathname.split("/").pop();
     if (!/^[0-9a-f-]{36}$/i.test(id)) return responseJson({ error: "Invalid schedule id." }, 400, origin);
     const result = await env.SCHEDULES_DB.prepare(
-      "DELETE FROM schedule_jobs WHERE id=? AND status='scheduled'"
-    ).bind(id).run();
+      "DELETE FROM schedule_jobs WHERE id=? AND owner_id=? AND status='scheduled'"
+    ).bind(id, ownerId).run();
     return responseJson({ ok: true, deleted: Number(result.meta && result.meta.changes || 0) > 0 }, 200, origin);
   }
   return responseJson({ error: "Method not allowed." }, 405, origin);
 }
-
 async function processDueSchedules(env, now = new Date().toISOString()) {
   if (!env || !env.SCHEDULES_DB) throw new Error("Persistent schedule database is not configured.");
   const nowMs = Date.parse(now);
@@ -1861,7 +1856,8 @@ export default {
         search_configured: true,
         brave_api_configured: !!(env && env.BRAVE_API_KEY),
         search_provider: "Brave Search API (optional), Purili, Bing, Jina, SearXNG, Reddit",
-        scheduler_configured: !!(env && env.SCHEDULES_DB && env.SCHEDULE_API_KEY),
+        scheduler_configured: !!(env && env.SCHEDULES_DB),
+        scheduler_auth: "browser-scoped private tokens",
         scheduler_interval: "1 minute",
         publishing_adapters_configured: !!(env && env.TELEGRAM_BOT_TOKEN),
         publishing_adapters: { telegram: !!(env && env.TELEGRAM_BOT_TOKEN) }

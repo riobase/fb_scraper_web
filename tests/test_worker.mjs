@@ -1178,47 +1178,66 @@ test("rejects Telegram trading-signal rooms from a general education groups sear
 });
 
 
-test("schedule API requires a configured API key", async () => {
-  const r = await worker.fetch(new Request("https://worker.example/api/schedules", {
-    method: "GET", headers: { ...origin.headers, Authorization: "Bearer wrong" }
-  }), { SCHEDULES_DB: {} });
-  assert.equal(r.status, 503);
-  assert.match((await r.json()).error, /authentication is not configured/i);
+test("schedule API requires an owner-scoped browser token", async () => {
+  const r = await worker.fetch(new Request("https://worker.example/api/schedules", { method: "GET", headers: origin.headers }), { SCHEDULES_DB: {} });
+  assert.equal(r.status, 401);
+  assert.match((await r.json()).error, /valid schedule access token/i);
 });
 
-test("schedule API persists a timezone-aware job and reports publisher readiness", async () => {
+test("schedule API persists Telegram jobs under a private browser owner", async () => {
+  const token = "a".repeat(64);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  const ownerId = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
   let inserted = null;
-  const db = {
-    prepare(sql) {
-      return { bind(...args) { return { async run() { inserted = { sql, args }; return { success: true }; } }; } };
-    }
-  };
+  let selectedOwner = null;
+  const db = { prepare(sql) { return { bind(...args) {
+    if (sql.includes("INSERT INTO schedule_jobs")) return { async run() { inserted = { sql, args }; return { success: true }; } };
+    if (sql.includes("WHERE owner_id=?")) return { async all() { selectedOwner = args[0]; return { results: [] }; } };
+    throw new Error("Unexpected SQL: " + sql);
+  } }; } };
+  const headers = { ...origin.headers, Authorization: "Bearer " + token, "Content-Type": "application/json" };
   const r = await worker.fetch(new Request("https://worker.example/api/schedules", {
-    method: "POST",
-    headers: { ...origin.headers, Authorization: "Bearer secret", "Content-Type": "application/json" },
-    body: JSON.stringify({
-      title: "Test announcement", body: "Hello", network: "telegram",
-      target_url: "https://t.me/example", scheduled_at: "2030-01-02T09:30:00+02:00"
-    })
-  }), { SCHEDULES_DB: db, SCHEDULE_API_KEY: "secret", TELEGRAM_BOT_TOKEN: "bot-token" });
+    method: "POST", headers,
+    body: JSON.stringify({ title: "", body: "Hello from the server queue", network: "telegram", target_url: "https://t.me/example", scheduled_at: "2030-01-02T09:30:00+02:00" })
+  }), { SCHEDULES_DB: db, TELEGRAM_BOT_TOKEN: "bot-token" });
   const payload = await r.json();
   assert.equal(r.status, 201);
   assert.equal(payload.status, "scheduled");
   assert.equal(payload.publisher_ready, true);
   assert.equal(inserted.args[5], "2030-01-02T07:30:00.000Z");
   assert.equal(inserted.args[6], "scheduled");
+  assert.equal(inserted.args[8], ownerId);
+  const list = await worker.fetch(new Request("https://worker.example/api/schedules", { method: "GET", headers }), { SCHEDULES_DB: db });
+  assert.equal(list.status, 200);
+  assert.equal(selectedOwner, ownerId);
+});
+
+test("schedule API rejects unconfigured Telegram publishing before storing a job", async () => {
+  const db = { prepare() { throw new Error("must not write without a bot token"); } };
+  const r = await worker.fetch(new Request("https://worker.example/api/schedules", {
+    method: "POST", headers: { ...origin.headers, Authorization: "Bearer " + "b".repeat(64), "Content-Type": "application/json" },
+    body: JSON.stringify({ title: "Test", network: "telegram", target_url: "https://t.me/example", scheduled_at: "2030-01-02T09:30:00+02:00" })
+  }), { SCHEDULES_DB: db });
+  assert.equal(r.status, 503);
+  assert.match((await r.json()).error, /TELEGRAM_BOT_TOKEN/i);
+});
+
+test("schedule API rejects unsupported automatic publishers", async () => {
+  const db = { prepare() { throw new Error("must not write unsupported jobs"); } };
+  const r = await worker.fetch(new Request("https://worker.example/api/schedules", {
+    method: "POST", headers: { ...origin.headers, Authorization: "Bearer " + "c".repeat(64), "Content-Type": "application/json" },
+    body: JSON.stringify({ title: "Test", network: "facebook", target_url: "https://www.facebook.com/groups/example", scheduled_at: "2030-01-02T09:30:00+02:00" })
+  }), { SCHEDULES_DB: db, TELEGRAM_BOT_TOKEN: "bot-token" });
+  assert.equal(r.status, 422);
+  assert.match((await r.json()).error, /only for Telegram/i);
 });
 
 test("schedule API rejects Telegram private invite links", async () => {
   const db = { prepare() { throw new Error("must not write invalid input"); } };
   const r = await worker.fetch(new Request("https://worker.example/api/schedules", {
-    method: "POST",
-    headers: { ...origin.headers, Authorization: "Bearer secret", "Content-Type": "application/json" },
-    body: JSON.stringify({
-      title: "Test", network: "telegram", target_url: "https://t.me/+privateinvite12345",
-      scheduled_at: "2030-01-02T09:30:00+02:00"
-    })
-  }), { SCHEDULES_DB: db, SCHEDULE_API_KEY: "secret" });
+    method: "POST", headers: { ...origin.headers, Authorization: "Bearer " + "d".repeat(64), "Content-Type": "application/json" },
+    body: JSON.stringify({ title: "Test", network: "telegram", target_url: "https://t.me/+privateinvite12345", scheduled_at: "2030-01-02T09:30:00+02:00" })
+  }), { SCHEDULES_DB: db, TELEGRAM_BOT_TOKEN: "bot-token" });
   assert.equal(r.status, 400);
   assert.match((await r.json()).error, /public t.me username/i);
 });
@@ -1226,16 +1245,11 @@ test("schedule API rejects Telegram private invite links", async () => {
 test("schedule API rejects timestamps without an explicit timezone", async () => {
   const db = { prepare() { throw new Error("must not write invalid input"); } };
   const r = await worker.fetch(new Request("https://worker.example/api/schedules", {
-    method: "POST",
-    headers: { ...origin.headers, Authorization: "Bearer secret", "Content-Type": "application/json" },
-    body: JSON.stringify({
-      title: "Test", network: "telegram", target_url: "https://t.me/example",
-      scheduled_at: "2030-01-02T09:30:00"
-    })
-  }), { SCHEDULES_DB: db, SCHEDULE_API_KEY: "secret" });
+    method: "POST", headers: { ...origin.headers, Authorization: "Bearer " + "e".repeat(64), "Content-Type": "application/json" },
+    body: JSON.stringify({ title: "Test", network: "telegram", target_url: "https://t.me/example", scheduled_at: "2030-01-02T09:30:00" })
+  }), { SCHEDULES_DB: db, TELEGRAM_BOT_TOKEN: "bot-token" });
   assert.equal(r.status, 400);
 });
-
 test("scheduled event marks unsupported destinations due_unpublished", async () => {
   let claimed = false;
   let statements = [];
