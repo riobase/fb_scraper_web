@@ -1647,6 +1647,71 @@ function summarizeSearchSources(attempts) {
   };
 }
 
+function telegramUsernameFromUrl(value) {
+  try {
+    const target = new URL(String(value || ""));
+    if (target.protocol !== "https:" || target.hostname.toLowerCase() !== "t.me" ||
+        target.username || target.password) return "";
+    const parts = target.pathname.split("/").filter(Boolean);
+    if (parts.length !== 1) return "";
+    const username = parts[0].replace(/^@/, "");
+    if (!/^[A-Za-z0-9_]{5,32}$/.test(username)) return "";
+    if (username.toLowerCase() === "joinchat") return "";
+    return username;
+  } catch (_) {
+    return "";
+  }
+}
+
+async function publishTelegram(job, env) {
+  const token = String(env && env.TELEGRAM_BOT_TOKEN || "").trim();
+  if (!token) return { state: "blocked", error: "Telegram bot is not configured on the Worker." };
+  const username = telegramUsernameFromUrl(job.target_url);
+  if (!username) {
+    return { state: "failed", error: "Telegram publishing requires a public t.me username link. Private invite links are not supported." };
+  }
+  const message = [String(job.title || "").trim(), String(job.body || "").trim()]
+    .filter(Boolean).join("\n\n").slice(0, 4096);
+  if (!message) return { state: "failed", error: "Telegram message text is empty." };
+
+  let response;
+  let payload;
+  try {
+    response = await fetch("https://api.telegram.org/bot" + token + "/sendMessage", {
+      method: "POST",
+      headers: { "content-type": "application/json", "accept": "application/json" },
+      body: JSON.stringify({ chat_id: "@" + username, text: message, disable_web_page_preview: true })
+    });
+    payload = await response.json();
+  } catch (error) {
+    return {
+      state: "retry",
+      error: "Telegram request failed: " + String(error && error.message || "network error").slice(0, 180),
+      retryAfterSeconds: 60
+    };
+  }
+
+  if (response.status === 429 || response.status >= 500) {
+    const retryAfter = Number(payload && payload.parameters && payload.parameters.retry_after);
+    return {
+      state: "retry",
+      error: String(payload && payload.description || "Telegram is temporarily unavailable").slice(0, 240),
+      retryAfterSeconds: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 60
+    };
+  }
+  if (!response.ok || !payload || payload.ok !== true || !payload.result) {
+    return {
+      state: "failed",
+      error: String(payload && payload.description || "Telegram rejected the post. Check that the bot can publish to this channel/group.").slice(0, 240)
+    };
+  }
+  return {
+    state: "published",
+    platformMessageId: String(payload.result.message_id || ""),
+    platformChatId: String(payload.result.chat && payload.result.chat.id || "")
+  };
+}
+
 async function scheduleApi(request, env, url, origin) {
   if (!env || !env.SCHEDULES_DB) return responseJson({ error: "Persistent schedule database is not configured." }, 503, origin);
   const expected = String(env.SCHEDULE_API_KEY || "");
@@ -1661,7 +1726,7 @@ async function scheduleApi(request, env, url, origin) {
 
   if (request.method === "GET") {
     const result = await env.SCHEDULES_DB.prepare(
-      "SELECT id, title, body, network, target_url, scheduled_at, status, created_at, due_at, last_error FROM schedule_jobs ORDER BY scheduled_at ASC LIMIT 200"
+      "SELECT id, title, body, network, target_url, scheduled_at, status, created_at, due_at, last_error, attempts, claimed_at, published_at, platform_message_id FROM schedule_jobs ORDER BY scheduled_at ASC LIMIT 200"
     ).all();
     return responseJson({ schedules: result.results || [] }, 200, origin);
   }
@@ -1681,12 +1746,18 @@ async function scheduleApi(request, env, url, origin) {
         !when || Number.isNaN(parsed.getTime()) || !/(Z|[+-]\d\d:\d\d)$/i.test(when)) {
       return responseJson({ error: "Provide post text, a supported platform, an HTTPS destination, and a timezone-aware scheduled_at." }, 400, origin);
     }
+    if (network === "telegram" && !telegramUsernameFromUrl(target.href)) {
+      return responseJson({ error: "Telegram scheduled publishing requires a public t.me username URL. Private invite links cannot be published to by a bot." }, 400, origin);
+    }
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     await env.SCHEDULES_DB.prepare(
       "INSERT INTO schedule_jobs (id,title,body,network,target_url,scheduled_at,status,created_at) VALUES (?,?,?,?,?,?,?,?)"
     ).bind(id, title || "Untitled post", body, network, target.href, parsed.toISOString(), "scheduled", now).run();
-    return responseJson({ ok: true, id, status: "scheduled", scheduled_at: parsed.toISOString() }, 201, origin);
+    return responseJson({
+      ok: true, id, status: "scheduled", scheduled_at: parsed.toISOString(),
+      publisher_ready: network === "telegram" ? !!env.TELEGRAM_BOT_TOKEN : false
+    }, 201, origin);
   }
   if (request.method === "DELETE") {
     const id = url.pathname.split("/").pop();
@@ -1701,18 +1772,66 @@ async function scheduleApi(request, env, url, origin) {
 
 async function processDueSchedules(env, now = new Date().toISOString()) {
   if (!env || !env.SCHEDULES_DB) throw new Error("Persistent schedule database is not configured.");
-  const due = await env.SCHEDULES_DB.prepare(
-    "UPDATE schedule_jobs SET status='due_unpublished', due_at=?, last_error='No platform publishing adapter is connected.' WHERE status='scheduled' AND scheduled_at <= ? RETURNING id, network, target_url, scheduled_at"
+  const nowMs = Date.parse(now);
+  if (!Number.isFinite(nowMs)) throw new Error("Schedule runner received an invalid timestamp.");
+  const leaseExpired = new Date(nowMs - 5 * 60 * 1000).toISOString();
+
+  await env.SCHEDULES_DB.prepare(
+    "UPDATE schedule_jobs SET status='scheduled', claimed_at=NULL, last_error='Recovered an interrupted publishing attempt.' WHERE status='publishing' AND claimed_at <= ?"
+  ).bind(leaseExpired).run();
+
+  const claimed = await env.SCHEDULES_DB.prepare(
+    "UPDATE schedule_jobs SET status='publishing', claimed_at=?, attempts=attempts+1, last_error=NULL WHERE id IN (SELECT id FROM schedule_jobs WHERE status='scheduled' AND scheduled_at <= ? ORDER BY scheduled_at LIMIT 25) RETURNING id, title, body, network, target_url, scheduled_at, attempts"
   ).bind(now, now).all();
-  const rows = due.results || [];
-  if (rows.length) {
-    const statements = rows.map((job) => env.SCHEDULES_DB.prepare(
+  const rows = claimed.results || [];
+  const outcomes = [];
+
+  for (const job of rows) {
+    const result = job.network === "telegram"
+      ? await publishTelegram(job, env)
+      : { state: "blocked", error: "No approved publisher adapter is configured for " + job.network + "." };
+
+    let status, nextTime = job.scheduled_at, publishedAt = null, platformMessageId = null, event, detail;
+    if (result.state === "published") {
+      status = "published";
+      publishedAt = now;
+      platformMessageId = result.platformMessageId || null;
+      event = "published";
+      detail = "Telegram accepted the message. Platform message ID: " + (platformMessageId || "not returned");
+    } else if (result.state === "retry" && Number(job.attempts || 1) < 5) {
+      status = "scheduled";
+      const waitSeconds = Math.max(30, Math.min(3600, Number(result.retryAfterSeconds || 60)));
+      nextTime = new Date(nowMs + waitSeconds * 1000).toISOString();
+      event = "retry_scheduled";
+      detail = result.error;
+    } else if (result.state === "blocked") {
+      status = "due_unpublished";
+      event = "blocked";
+      detail = result.error;
+    } else {
+      status = "failed";
+      event = "failed";
+      detail = result.error;
+    }
+
+    const update = env.SCHEDULES_DB.prepare(
+      "UPDATE schedule_jobs SET status=?, scheduled_at=?, claimed_at=NULL, due_at=?, published_at=?, platform_message_id=?, last_error=? WHERE id=?"
+    ).bind(status, nextTime, now, publishedAt, platformMessageId, status === "published" ? null : result.error, job.id);
+    const log = env.SCHEDULES_DB.prepare(
       "INSERT INTO schedule_events (id, job_id, event, detail, created_at) VALUES (?, ?, ?, ?, ?)"
-    ).bind(crypto.randomUUID(), job.id, "due_unpublished",
-      "Schedule reached its due time. Publishing was not attempted because no authorized platform adapter is configured.", now));
-    await env.SCHEDULES_DB.batch(statements);
+    ).bind(crypto.randomUUID(), job.id, event, String(detail || "").slice(0, 500), now);
+    await env.SCHEDULES_DB.batch([update, log]);
+    outcomes.push({ id: job.id, status, error: result.error || null });
   }
-  return { processed: rows.length, jobs: rows };
+
+  return {
+    processed: rows.length,
+    published: outcomes.filter((item) => item.status === "published").length,
+    failed: outcomes.filter((item) => item.status === "failed").length,
+    blocked: outcomes.filter((item) => item.status === "due_unpublished").length,
+    retried: outcomes.filter((item) => item.status === "scheduled").length,
+    jobs: outcomes
+  };
 }
 
 export default {
@@ -1744,7 +1863,8 @@ export default {
         search_provider: "Brave Search API (optional), Purili, Bing, Jina, SearXNG, Reddit",
         scheduler_configured: !!(env && env.SCHEDULES_DB && env.SCHEDULE_API_KEY),
         scheduler_interval: "1 minute",
-        publishing_adapters_configured: false
+        publishing_adapters_configured: !!(env && env.TELEGRAM_BOT_TOKEN),
+        publishing_adapters: { telegram: !!(env && env.TELEGRAM_BOT_TOKEN) }
       };
       // Optional live probe used by deployment validation; normal status checks stay cheap.
       if (url.searchParams.get("probe") === "1") {
@@ -1974,7 +2094,10 @@ function telegramResultMatchesType(item, targetType, topicQuery) {
     }
   },
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(processDueSchedules(env).catch((error) => {
+    const scheduledTime = Number.isFinite(Date.parse(event && event.scheduledTime))
+      ? new Date(event.scheduledTime).toISOString()
+      : new Date().toISOString();
+    ctx.waitUntil(processDueSchedules(env, scheduledTime).catch((error) => {
       console.error("Schedule runner failed:", String(error && error.message || error));
     }));
   }

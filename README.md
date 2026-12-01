@@ -39,7 +39,7 @@ Saved results retain their platform and destination type. Facebook post-result l
 
 ### Scheduling in the app
 
-The planner supports one date, a daily recurrence, or user-selected dates, plus a 24-hour grid from 00:00 to 23:00. Each checked hour creates a posting time. For example, check five hours to plan five daily slots. The active GitHub Pages planner still saves its post plan and browser-uploaded media locally; it is not connected to the D1 schedule API. The Worker queue is backend scaffolding only: its cron marks due jobs as due_unpublished and does not publish to a platform. Do not treat either feature as automatic publishing.
+The planner supports one date, a daily recurrence, or user-selected dates, plus a 24-hour grid from 00:00 to 23:00. Each checked hour creates a posting time. For example, check five hours to plan five daily slots. The active GitHub Pages planner still saves its post plan and browser-uploaded media locally; it is not connected to the D1 schedule API. The Worker queue can publish Telegram text messages when `TELEGRAM_BOT_TOKEN` is installed; other platforms remain unconnected and are held as `due_unpublished`. The GitHub Pages planner is not yet connected to the protected D1 schedule API, so the browser-only planner still does not feed this queue.
 
 ### Search limitations
 
@@ -49,7 +49,7 @@ Search results are publicly indexed web pages or links shared in public communit
 
 The current page stores post plans and media in this browser. The date/recurrence and 24-hour selections are planning data; they do **not** automatically send a post. The search Worker only provides public destination discovery. Closing the browser or turning off the computer does not run or publish saved plans.
 
-Automatic publishing requires separate, approved API integrations and authorization for each platform, a secure token store, persistent scheduler/queue, media hosting, retries and delivery tracking. Adding a destination URL does not grant publishing permission. In particular, arbitrary Facebook Group auto-posting is not supported by Meta's current public publishing APIs. Do not enter social passwords, session cookies or two-factor codes in smpost.
+The Worker includes a Telegram text-post adapter: it publishes to a public `t.me/<username>` channel/group through the Telegram Bot API, records Telegram's returned message ID, and retries temporary network, 429 and 5xx failures. Add the repository Actions secret `TELEGRAM_BOT_TOKEN` to enable it; the deployment workflow installs it as a Worker secret. The bot must already be a member and have permission to post. Private invite links, media posts, and channels/groups without a public username are not supported. Facebook, Instagram, TikTok, X, LinkedIn, YouTube and Pinterest still need their own approved API integrations and credentials; their due jobs are held as `due_unpublished`, never marked published. Adding a destination URL does not grant publishing permission. In particular, arbitrary Facebook Group auto-posting is not supported by Meta's current public publishing APIs. Do not enter social passwords, session cookies or two-factor codes in smpost.
 
 ## Tests
 
