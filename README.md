@@ -38,17 +38,17 @@ Saved results retain their platform and destination type. Facebook post-result l
 
 ### Scheduling in the app
 
-The planner supports one date, a daily recurrence, or user-selected dates, plus a 24-hour grid from 00:00 to 23:00. Each checked hour creates a posting time. The planner submits text-only Telegram jobs to the Durable Object schedule queue using a per-browser capability token; only its SHA-256 hash is stored with each schedule. Daily schedules without an end date create seven days of jobs; a selected end date creates up to 365 days. Media uploads and automatic publishing on other social platforms are not enabled. Jobs can be queued before the Telegram publisher secret is configured, but they will not be delivered until that secret and the bot's channel permissions are in place. If a job reaches its time while the secret is missing, it is held and requeued after the secret is added and smpost reconnects.
+The planner supports one date, daily plans, or selected dates with a 24-hour grid. Each selected hour creates a server-side job for each selected non-Telegram destination. SQLite-backed Durable Objects and persistent alarms trigger jobs while the browser is closed. At the scheduled time, a job becomes `ready_to_publish`; this means its time arrived, not that a social network accepted or published it.
+
+The queue supports public HTTPS destination URLs for Facebook, Instagram, TikTok, X, LinkedIn, YouTube, Pinterest and Other. Telegram scheduling is disabled. This is a platform-neutral timer and due-job queue, not a social-network auto-publisher. Actual delivery requires each platform's approved API and account authorization. Facebook Group auto-posting is not available through Meta's current public Groups API. Text-only scheduled jobs are supported; media scheduling is not yet implemented.
 
 ### Search limitations
 
 Search results are publicly indexed web pages or links shared in public community posts, filtered to the requested platform and destination type. They are not private social-network search APIs, do not include every group or profile, and cannot confirm whether a group accepts posts. The requested result count is a maximum, not a guarantee. Public providers may rate-limit or change their pages; the Worker reports provider availability with each search response.
 
-## Publishing and scheduling
+## Scheduling versus publishing
 
-The page keeps the editable post plan and media in this browser, and submits each supported Telegram text-post schedule to a persistent Cloudflare Durable Object queue. Its alarm wakes at the due time even when the browser is closed. The queue records delivery state and Telegram's returned message ID.
-
-The Worker includes a Telegram text-post adapter: it publishes to a public `t.me/<username>` channel/group through the Telegram Bot API, and retries temporary network, 429 and 5xx failures. Add the repository Actions secret `TELEGRAM_BOT_TOKEN` to enable delivery; the deployment workflow installs it as a Worker secret. The bot must already be a member and have permission to post. Private invite links, media posts, and channels/groups without a public username are not supported. Schedules can be queued without the secret, but they will not be delivered until the secret is present. If a job becomes due first, it is requeued after the secret is added and the app reconnects. Facebook, Instagram, TikTok, X, LinkedIn, YouTube and Pinterest still need their own approved API integrations and credentials; they are not auto-published. Adding a destination URL does not grant publishing permission. In particular, arbitrary Facebook Group auto-posting is not supported by Meta's current public publishing APIs. Do not enter social passwords, session cookies or two-factor codes in smpost.
+smpost stores and triggers scheduled jobs without Telegram or platform-specific tokens. A triggered job is marked `ready_to_publish`; this means the time arrived, not that the post was sent. The current Worker does not automatically publish to Facebook, Instagram, TikTok, X, LinkedIn, YouTube or Pinterest. Each platform needs its own approved publishing API, account authorization and supported destination type. Facebook Group auto-posting is not available through Meta's current public Groups API. Do not enter social passwords, session cookies or two-factor codes in smpost.
 
 ## Tests
 

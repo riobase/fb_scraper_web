@@ -26,7 +26,6 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
         shell: bash
         run: |
           if [[ -n "$CLOUDFLARE_API_TOKEN" && -n "$CLOUDFLARE_ACCOUNT_ID" ]]; then
@@ -58,21 +57,6 @@ jobs:
           set -euo pipefail
           npx wrangler whoami
 
-      - name: Configure Telegram publisher when supplied
-        if: steps.credentials.outputs.ready == 'true'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-        shell: bash
-        run: |
-          if [[ -n "$TELEGRAM_BOT_TOKEN" ]]; then
-            printf '%s' "$TELEGRAM_BOT_TOKEN" | npx wrangler secret put TELEGRAM_BOT_TOKEN
-            echo "Telegram Bot API publisher configured."
-          else
-            echo "Persistent Telegram scheduling is enabled; automatic delivery will wait until TELEGRAM_BOT_TOKEN is configured."
-          fi
-
       - name: Deploy Worker with persistent schedule alarms
         id: deploy
         if: steps.credentials.outputs.ready == 'true'
@@ -81,7 +65,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler deploy --config wrangler.toml
 
-      - name: Verify live scheduler and publisher readiness
+      - name: Verify live platform-neutral schedule queue
         if: steps.credentials.outputs.ready == 'true'
         env:
           WORKER_URL: https://smpost-search-api.mycamp.workers.dev
@@ -93,21 +77,23 @@ jobs:
           const statusResponse = await fetch(base + '/api/status', { cache: 'no-store' });
           if (!statusResponse.ok) throw new Error('Live Worker status endpoint returned HTTP ' + statusResponse.status);
           const status = await statusResponse.json();
-          if (!status.scheduler_configured) throw new Error('The Durable Object schedule binding is missing from the live Worker.');
+          if (!status.scheduler_configured) throw new Error('The Durable Object schedule binding is missing.');
           const token = randomBytes(32).toString('hex');
-          const queueResponse = await fetch(base + '/api/schedules', {
-            headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' }, cache: 'no-store'
-          });
-          if (!queueResponse.ok) throw new Error('The live schedule queue returned HTTP ' + queueResponse.status);
-          const queue = await queueResponse.json();
-          if (!queue.publisher_ready || !status.publishing_adapters_configured) {
-            await appendFile(process.env.GITHUB_STEP_SUMMARY, '## Scheduler ready; Telegram publishing not configured\n\nThe Durable Object queue is live and accepts scheduled jobs. Automatic Telegram delivery remains disabled until the repository Actions secret `TELEGRAM_BOT_TOKEN` is added and deployment is rerun. Jobs that become due while the secret is missing are held and requeued after the app reconnects once the secret is configured.\n');
-            console.warn('Persistent schedule queue is live; Telegram publishing still needs TELEGRAM_BOT_TOKEN.');
-          } else {
-            await appendFile(process.env.GITHUB_STEP_SUMMARY, '## Scheduler and Telegram publisher verified\n\nThe live Worker reports a persistent schedule queue and a configured Telegram publisher.\n');
-            console.log('Live schedule queue and Telegram publisher are ready.');
-          }
+          const headers = { Authorization: 'Bearer ' + token, Accept: 'application/json', 'Content-Type': 'application/json' };
+          const createResponse = await fetch(base + '/api/schedules', { method: 'POST', headers, body: JSON.stringify({
+            body: 'smpost scheduler deployment smoke test', network: 'facebook', target_type: 'group',
+            target_url: 'https://www.facebook.com/groups/smpost-deployment-check/', scheduled_at: new Date(Date.now() + 300000).toISOString()
+          }), cache: 'no-store' });
+          const created = await createResponse.json();
+          if (!createResponse.ok || !created.id || created.status !== 'scheduled') throw new Error('Live queue could not save Facebook schedule: HTTP ' + createResponse.status + ' ' + JSON.stringify(created));
+          const listed = await fetch(base + '/api/schedules', { headers, cache: 'no-store' }).then(r => r.json());
+          if (!(listed.schedules || []).some(job => job.id === created.id && job.network === 'facebook')) throw new Error('New schedule missing from queue.');
+          const removed = await fetch(base + '/api/schedules/' + encodeURIComponent(created.id), { method: 'DELETE', headers, cache: 'no-store' });
+          if (!removed.ok) throw new Error('Could not clean up test schedule.');
+          await appendFile(process.env.GITHUB_STEP_SUMMARY, '## Platform-neutral scheduler verified\n\nLive queue accepted, listed and cancelled a Facebook schedule without Telegram credentials. Due jobs are marked ready; auto-publishing requires separate platform APIs and account authorization.\n');
+          console.log('Platform-neutral scheduler verified without Telegram.');
           NODE
+
       - name: Diagnose live destination search for education
         if: steps.credentials.outputs.ready == 'true'
         shell: bash

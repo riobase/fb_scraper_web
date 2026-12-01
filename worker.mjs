@@ -1647,69 +1647,10 @@ function summarizeSearchSources(attempts) {
   };
 }
 
-function telegramUsernameFromUrl(value) {
-  try {
-    const target = new URL(String(value || ""));
-    if (target.protocol !== "https:" || target.hostname.toLowerCase() !== "t.me" ||
-        target.username || target.password) return "";
-    const parts = target.pathname.split("/").filter(Boolean);
-    if (parts.length !== 1) return "";
-    const username = parts[0].replace(/^@/, "");
-    if (!/^[A-Za-z0-9_]{5,32}$/.test(username)) return "";
-    if (username.toLowerCase() === "joinchat") return "";
-    return username;
-  } catch (_) {
-    return "";
-  }
-}
-
-async function publishTelegram(job, env) {
-  const token = String(env && env.TELEGRAM_BOT_TOKEN || "").trim();
-  if (!token) return { state: "blocked", error: "Telegram bot is not configured on the Worker." };
-  const username = telegramUsernameFromUrl(job.target_url);
-  if (!username) {
-    return { state: "failed", error: "Telegram publishing requires a public t.me username link. Private invite links are not supported." };
-  }
-  const message = [String(job.title || "").trim(), String(job.body || "").trim()]
-    .filter(Boolean).join("\n\n").slice(0, 4096);
-  if (!message) return { state: "failed", error: "Telegram message text is empty." };
-
-  let response;
-  let payload;
-  try {
-    response = await fetch("https://api.telegram.org/bot" + token + "/sendMessage", {
-      method: "POST",
-      headers: { "content-type": "application/json", "accept": "application/json" },
-      body: JSON.stringify({ chat_id: "@" + username, text: message, disable_web_page_preview: true })
-    });
-    payload = await response.json();
-  } catch (error) {
-    return {
-      state: "retry",
-      error: "Telegram request failed: " + String(error && error.message || "network error").slice(0, 180),
-      retryAfterSeconds: 60
-    };
-  }
-
-  if (response.status === 429 || response.status >= 500) {
-    const retryAfter = Number(payload && payload.parameters && payload.parameters.retry_after);
-    return {
-      state: "retry",
-      error: String(payload && payload.description || "Telegram is temporarily unavailable").slice(0, 240),
-      retryAfterSeconds: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 60
-    };
-  }
-  if (!response.ok || !payload || payload.ok !== true || !payload.result) {
-    return {
-      state: "failed",
-      error: String(payload && payload.description || "Telegram rejected the post. Check that the bot can publish to this channel/group.").slice(0, 240)
-    };
-  }
-  return {
-    state: "published",
-    platformMessageId: String(payload.result.message_id || ""),
-    platformChatId: String(payload.result.chat && payload.result.chat.id || "")
-  };
+const SCHEDULE_NETWORKS = new Set(["facebook", "instagram", "tiktok", "x", "linkedin", "youtube", "pinterest", "other"]);
+function scheduleTargetUrl(network, type, value) {
+  if (!SCHEDULE_NETWORKS.has(network)) return "";
+  return network === "other" ? safePublicDirectoryUrl(value) : allowedDestinationUrl(value, type, type, value);
 }
 
 async function scheduleApi(request, env, url, origin) {
@@ -1749,25 +1690,6 @@ export class ScheduleQueue {
 
   // Jobs that became due while the bot secret was absent remain recoverable.
   // Once the secret is added, the next app refresh re-arms those jobs.
-  async requeuePublisherBlockedJobs() {
-    if (!this.env || !this.env.TELEGRAM_BOT_TOKEN) return 0;
-    const entries = await this.jobs();
-    const now = new Date().toISOString();
-    let requeued = 0;
-    for (const [key, job] of entries) {
-      if (!job || job.status !== "due_unpublished" ||
-          !/Telegram bot is not configured on the Worker/i.test(String(job.last_error || ""))) continue;
-      job.status = "scheduled";
-      job.scheduled_at = now;
-      job.claimed_at = null;
-      job.last_error = null;
-      job.requeued_at = now;
-      await this.storage.put(key, job);
-      requeued += 1;
-    }
-    if (requeued) await this.armNext();
-    return requeued;
-  }
 
   async fetch(request) {
     const origin = request.headers.get("Origin") || "";
@@ -1779,15 +1701,13 @@ export class ScheduleQueue {
     const url = new URL(request.url);
 
     if (request.method === "GET") {
-      const requeued = await this.requeuePublisherBlockedJobs();
       const schedules = (await this.jobs()).map(([, job]) => job)
         .filter((job) => job && job.owner_id === ownerId)
         .sort((a, b) => Date.parse(a.scheduled_at) - Date.parse(b.scheduled_at))
         .slice(0, 200);
       return responseJson({
         schedules,
-        publisher_ready: !!(this.env && this.env.TELEGRAM_BOT_TOKEN),
-        requeued
+        scheduler_ready: true
       }, 200, origin);
     }
 
@@ -1805,11 +1725,12 @@ export class ScheduleQueue {
       if ((!title && !body) || !when || Number.isNaN(parsed.getTime()) || !/(Z|[+-]\d\d:\d\d)$/i.test(when) || parsed.getTime() <= Date.now()) {
         return responseJson({ error: "Provide post text and a future timezone-aware scheduled_at." }, 400, origin);
       }
-      if (network !== "telegram") return responseJson({ error: "Automatic publishing is currently implemented only for Telegram. This destination cannot be automatically published." }, 422, origin);
-      if (!telegramUsernameFromUrl(target && target.href)) return responseJson({ error: "Telegram scheduled publishing requires a public t.me username URL. Private invite links cannot be published to by a bot." }, 400, origin);
+      const targetType = String(payload.target_type || "other").toLowerCase();
+      const acceptedTargetUrl = scheduleTargetUrl(network, targetType, target && target.href);
+      if (!acceptedTargetUrl) return responseJson({ error: network === "telegram" ? "Telegram scheduling is disabled. Choose a non-Telegram destination." : "Choose a supported social platform and matching public HTTPS URL." }, 422, origin);
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
-      const job = { id, title, body, network, target_url: target.href, scheduled_at: parsed.toISOString(), status: "scheduled", created_at: now, owner_id: ownerId, due_at: null, last_error: null, attempts: 0, claimed_at: null, published_at: null, platform_message_id: null };
+      const job = { id, title, body, network, target_type: targetType, target_url: acceptedTargetUrl, scheduled_at: parsed.toISOString(), status: "scheduled", created_at: now, owner_id: ownerId, due_at: null, last_error: null, attempts: 0, claimed_at: null, triggered_at: null, delivery_note: null };
       await this.storage.put("job:" + id, job);
       await this.armNext();
       return responseJson({
@@ -1817,7 +1738,7 @@ export class ScheduleQueue {
         id,
         status: "scheduled",
         scheduled_at: job.scheduled_at,
-        publisher_ready: !!(this.env && this.env.TELEGRAM_BOT_TOKEN)
+        scheduler_ready: true
       }, 201, origin);
     }
 
@@ -1839,56 +1760,26 @@ export class ScheduleQueue {
   }
 
   async alarm() {
-    const nowMs = Date.now();
-    const now = new Date(nowMs).toISOString();
+    const nowMs = Date.now(), now = new Date(nowMs).toISOString();
     try {
       let entries = await this.jobs();
-      for (const [key, job] of entries) {
-        if (job && job.status === "publishing" && Date.parse(job.claimed_at || 0) <= nowMs - 5 * 60 * 1000) {
-          job.status = "scheduled";
-          job.claimed_at = null;
-          job.scheduled_at = now;
-          job.last_error = "Recovered an interrupted publishing attempt; verify delivery before resending.";
-          await this.storage.put(key, job);
-        }
+      for (const [key, job] of entries) if (job && job.status === "publishing") {
+        job.status = "scheduled"; job.claimed_at = null; job.scheduled_at = now;
+        job.last_error = "Recovered a legacy publishing attempt; this scheduler only triggers jobs and does not publish to social networks.";
+        await this.storage.put(key, job);
       }
       entries = await this.jobs();
       const due = entries.filter(([, job]) => job && job.status === "scheduled" && Date.parse(job.scheduled_at) <= nowMs)
-        .sort((a, b) => Date.parse(a[1].scheduled_at) - Date.parse(b[1].scheduled_at))
-        .slice(0, 25);
+        .sort((a, b) => Date.parse(a[1].scheduled_at) - Date.parse(b[1].scheduled_at)).slice(0, 25);
       for (const [key, job] of due) {
-        job.status = "publishing";
-        job.claimed_at = now;
-        job.attempts = Number(job.attempts || 0) + 1;
-        job.last_error = null;
-        await this.storage.put(key, job);
-        let result;
-        try { result = await publishTelegram(job, this.env); }
-        catch (error) { result = { state: "retry", error: "Publishing runner error: " + String(error && error.message || error).slice(0, 180), retryAfterSeconds: 60 }; }
-        job.claimed_at = null;
-        job.due_at = now;
-        if (result.state === "published") {
-          job.status = "published";
-          job.published_at = now;
-          job.platform_message_id = result.platformMessageId || null;
-          job.last_error = null;
-        } else if (result.state === "retry" && job.attempts < 5) {
-          job.status = "scheduled";
-          const waitSeconds = Math.max(30, Math.min(3600, Number(result.retryAfterSeconds || 60)));
-          job.scheduled_at = new Date(nowMs + waitSeconds * 1000).toISOString();
-          job.last_error = result.error || "Temporary publishing error";
-        } else if (result.state === "blocked") {
-          job.status = "due_unpublished";
-          job.last_error = result.error || "Publishing adapter unavailable";
-        } else {
-          job.status = "failed";
-          job.last_error = result.error || "Publishing failed";
-        }
-        job.last_event = job.status === "published" ? "published" : job.status === "scheduled" ? "retry_scheduled" : job.status;
+        job.status = "ready_to_publish"; job.claimed_at = null; job.due_at = now; job.triggered_at = now;
+        job.delivery_note = "The scheduled time has arrived. smpost does not publish to social networks automatically; publish this post manually from the saved destination.";
+        job.last_error = null; job.last_event = "schedule_triggered";
         await this.storage.put(key, job);
       }
     } finally { await this.armNext(); }
   }
+
 }
 
 export default {
@@ -1921,8 +1812,9 @@ export default {
         scheduler_configured: !!(env && env.SCHEDULE_QUEUE),
         scheduler_auth: "browser-scoped private tokens",
         scheduler_interval: "persistent Durable Object alarm at the next scheduled time",
-        publishing_adapters_configured: !!(env && env.TELEGRAM_BOT_TOKEN),
-        publishing_adapters: { telegram: !!(env && env.TELEGRAM_BOT_TOKEN) }
+        scheduler_mode: "platform-neutral timed queue",
+        publishing_adapters_configured: false,
+        publishing_adapters: {}
       };
       // Optional live probe used by deployment validation; normal status checks stay cheap.
       if (url.searchParams.get("probe") === "1") {

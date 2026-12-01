@@ -1210,129 +1210,39 @@ test("schedule API hashes browser token before forwarding to Durable Object", as
   assert.equal(forwardedOwner, ownerId);
 });
 
-test("Durable Object queue stores future Telegram jobs and isolates browser owners", async () => {
-  const storage = fakeScheduleStorage();
-  const queue = new ScheduleQueue({ storage }, { TELEGRAM_BOT_TOKEN: "bot-token" });
-  const ownerA = "a".repeat(64), ownerB = "b".repeat(64);
-  const r = await queue.fetch(new Request("https://queue.internal/api/schedules", {
-    method: "POST", headers: { ...origin.headers, "X-Schedule-Owner": ownerA, "Content-Type": "application/json" },
-    body: JSON.stringify({ title: "", body: "Hello scheduled channel", network: "telegram", target_url: "https://t.me/example_channel", scheduled_at: "2030-01-02T09:30:00+02:00" })
-  }));
-  const payload = await r.json();
-  assert.equal(r.status, 201);
-  assert.equal(payload.status, "scheduled");
-  const job = await storage.get("job:" + payload.id);
-  assert.equal(job.owner_id, ownerA);
-  assert.equal(job.scheduled_at, "2030-01-02T07:30:00.000Z");
-  assert.equal(await storage.getAlarm(), Date.parse(job.scheduled_at));
-  const own = await queue.fetch(new Request("https://queue.internal/api/schedules", { method: "GET", headers: { ...origin.headers, "X-Schedule-Owner": ownerA } }));
-  assert.equal((await own.json()).schedules.length, 1);
-  const otherStorage = fakeScheduleStorage();
-  const otherQueue = new ScheduleQueue({ storage: otherStorage }, { TELEGRAM_BOT_TOKEN: "bot-token" });
-  const other = await otherQueue.fetch(new Request("https://queue.internal/api/schedules", { method: "GET", headers: { ...origin.headers, "X-Schedule-Owner": ownerB } }));
-  assert.equal((await other.json()).schedules.length, 0);
+test("Durable Object queue stores Facebook schedules without Telegram credentials", async () => {
+ const storage=fakeScheduleStorage(),queue=new ScheduleQueue({storage},{}),owner="a".repeat(64);
+ const r=await queue.fetch(new Request("https://queue.internal/api/schedules",{method:"POST",headers:{...origin.headers,"X-Schedule-Owner":owner,"Content-Type":"application/json"},body:JSON.stringify({body:"Hello",network:"facebook",target_type:"group",target_url:"https://www.facebook.com/groups/teacher-community/",scheduled_at:"2030-01-02T09:30:00+02:00"})}));
+ const payload=await r.json();assert.equal(r.status,201);assert.equal(payload.status,"scheduled");assert.equal(payload.scheduler_ready,true);
+ const job=await storage.get("job:"+payload.id);assert.equal(job.network,"facebook");assert.equal(job.scheduled_at,"2030-01-02T07:30:00.000Z");assert.equal(await storage.getAlarm(),Date.parse(job.scheduled_at));
+ const listed=await queue.fetch(new Request("https://queue.internal/api/schedules",{headers:{...origin.headers,"X-Schedule-Owner":owner}}));assert.equal((await listed.json()).schedules.length,1);
 });
-
-test("Durable Object queue accepts future Telegram jobs before the publisher secret exists", async () => {
-  const storage = fakeScheduleStorage();
-  const queue = new ScheduleQueue({ storage }, {});
-  const r = await queue.fetch(new Request("https://queue.internal/api/schedules", {
-    method: "POST", headers: { ...origin.headers, "X-Schedule-Owner": "a".repeat(64), "Content-Type": "application/json" },
-    body: JSON.stringify({ body: "Hello", network: "telegram", target_url: "https://t.me/example_channel", scheduled_at: "2030-01-02T09:30:00+02:00" })
-  }));
-  const payload = await r.json();
-  assert.equal(r.status, 201);
-  assert.equal(payload.publisher_ready, false);
-  assert.equal(payload.status, "scheduled");
-  assert.equal((await storage.get("job:" + payload.id)).status, "scheduled");
-  assert.ok(await storage.getAlarm());
+test("Durable Object queue accepts Instagram, TikTok, LinkedIn and X schedules",async()=>{
+ const storage=fakeScheduleStorage(),queue=new ScheduleQueue({storage},{}),owner="b".repeat(64);
+ const post=(network,type,url)=>queue.fetch(new Request("https://queue.internal/api/schedules",{method:"POST",headers:{...origin.headers,"X-Schedule-Owner":owner,"Content-Type":"application/json"},body:JSON.stringify({body:"Scheduled",network,target_type:type,target_url:url,scheduled_at:"2030-01-02T09:30:00Z"})}));
+ assert.equal((await post("instagram","profile","https://www.instagram.com/education/")).status,201);
+ assert.equal((await post("tiktok","profile","https://www.tiktok.com/@education")).status,201);
+ assert.equal((await post("linkedin","page","https://www.linkedin.com/company/education/")).status,201);
+ assert.equal((await post("x","profile","https://x.com/education")).status,201);
 });
-
-test("Due jobs blocked by a missing Telegram token are retried after the token is configured", async () => {
-  const original = globalThis.fetch;
-  let sent = false;
-  globalThis.fetch = async (url, options) => {
-    assert.match(String(url), /^https:\/\/api\.telegram\.org\/botbot-token\/sendMessage$/);
-    sent = true;
-    return new Response(JSON.stringify({ ok: true, result: { message_id: 732, chat: { id: -10012345 } } }), { status: 200, headers: { "content-type": "application/json" } });
-  };
-  const storage = fakeScheduleStorage();
-  const env = {};
-  const queue = new ScheduleQueue({ storage }, env);
-  const old = new Date(Date.now() - 1000).toISOString();
-  const job = { id: "job-waiting-for-token", title: "", body: "Queue me", network: "telegram", target_url: "https://t.me/example_channel", scheduled_at: old, status: "scheduled", created_at: old, owner_id: "a".repeat(64), attempts: 0 };
-  await storage.put("job:" + job.id, job);
-  try {
-    await queue.alarm();
-    assert.equal((await storage.get("job:" + job.id)).status, "due_unpublished");
-    env.TELEGRAM_BOT_TOKEN = "bot-token";
-    const refreshed = await queue.fetch(new Request("https://queue.internal/api/schedules", {
-      headers: { ...origin.headers, "X-Schedule-Owner": "a".repeat(64) }
-    }));
-    const payload = await refreshed.json();
-    assert.equal(payload.publisher_ready, true);
-    assert.equal(payload.requeued, 1);
-    assert.equal((await storage.get("job:" + job.id)).status, "scheduled");
-    await queue.alarm();
-    const completed = await storage.get("job:" + job.id);
-    assert.equal(sent, true);
-    assert.equal(completed.status, "published");
-    assert.equal(completed.platform_message_id, "732");
-  } finally { globalThis.fetch = original; }
+test("Durable Object queue rejects Telegram, mismatched domains and timezone-less times",async()=>{
+ const storage=fakeScheduleStorage(),queue=new ScheduleQueue({storage},{}),owner="c".repeat(64);
+ const post=body=>queue.fetch(new Request("https://queue.internal/api/schedules",{method:"POST",headers:{...origin.headers,"X-Schedule-Owner":owner,"Content-Type":"application/json"},body:JSON.stringify(body)}));
+ const base={body:"hello",target_type:"group",scheduled_at:"2030-01-02T09:30:00Z"};
+ assert.equal((await post({...base,network:"telegram",target_url:"https://t.me/example_channel"})).status,422);
+ assert.equal((await post({...base,network:"facebook",target_url:"https://evil.example/groups/teacher"})).status,422);
+ assert.equal((await post({...base,network:"facebook",target_url:"https://www.facebook.com/groups/teacher/",scheduled_at:"2030-01-02T09:30:00"})).status,400);
 });
-
-test("Durable Object queue rejects unsupported platforms, private invite links and timezone-less times", async () => {
-  const storage = fakeScheduleStorage();
-  const queue = new ScheduleQueue({ storage }, { TELEGRAM_BOT_TOKEN: "bot-token" });
-  const request = (body) => queue.fetch(new Request("https://queue.internal/api/schedules", { method: "POST", headers: { ...origin.headers, "X-Schedule-Owner": "c".repeat(64), "Content-Type": "application/json" }, body: JSON.stringify(body) }));
-  assert.equal((await request({ body: "hello", network: "facebook", target_url: "https://facebook.com/groups/example", scheduled_at: "2030-01-02T09:30:00Z" })).status, 422);
-  assert.equal((await request({ body: "hello", network: "telegram", target_url: "https://t.me/+privateinvite12345", scheduled_at: "2030-01-02T09:30:00Z" })).status, 400);
-  assert.equal((await request({ body: "hello", network: "telegram", target_url: "https://t.me/example_channel", scheduled_at: "2030-01-02T09:30:00" })).status, 400);
-});
-
-test("Durable Object alarm publishes a due Telegram post and records message ID", async () => {
-  const original = globalThis.fetch;
-  let requestBody = null;
-  globalThis.fetch = async (url, options) => {
-    assert.match(String(url), /^https:\/\/api\.telegram\.org\/botbot-token\/sendMessage$/);
-    requestBody = JSON.parse(options.body);
-    return new Response(JSON.stringify({ ok: true, result: { message_id: 731, chat: { id: -10012345 } } }), { status: 200, headers: { "content-type": "application/json" } });
-  };
-  const storage = fakeScheduleStorage();
-  const queue = new ScheduleQueue({ storage }, { TELEGRAM_BOT_TOKEN: "bot-token" });
-  const old = new Date(Date.now() - 1000).toISOString();
-  await storage.put("job:job-telegram", { id: "job-telegram", title: "Announcement", body: "Hello channel", network: "telegram", target_url: "https://t.me/example_channel", scheduled_at: old, status: "scheduled", created_at: old, owner_id: "d".repeat(64), attempts: 0 });
-  try {
-    await queue.alarm();
-    const job = await storage.get("job:job-telegram");
-    assert.deepEqual(requestBody, { chat_id: "@example_channel", text: ["Announcement", "", "Hello channel"].join("\n"), disable_web_page_preview: true });
-    assert.equal(job.status, "published");
-    assert.equal(job.platform_message_id, "731");
-    assert.ok(job.published_at);
-    assert.equal(await storage.getAlarm(), null);
-  } finally { globalThis.fetch = original; }
-});
-
-test("Durable Object alarm retries Telegram rate limits at retry_after", async () => {
-  const original = globalThis.fetch;
-  globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, error_code: 429, description: "Too Many Requests", parameters: { retry_after: 90 } }), { status: 429, headers: { "content-type": "application/json" } });
-  const storage = fakeScheduleStorage();
-  const queue = new ScheduleQueue({ storage }, { TELEGRAM_BOT_TOKEN: "bot-token" });
-  const old = new Date(Date.now() - 1000).toISOString();
-  await storage.put("job:job-retry", { id: "job-retry", title: "Retry", body: "Please retry", network: "telegram", target_url: "https://t.me/example_channel", scheduled_at: old, status: "scheduled", created_at: old, owner_id: "e".repeat(64), attempts: 0 });
-  try {
-    await queue.alarm();
-    const job = await storage.get("job:job-retry");
-    assert.equal(job.status, "scheduled");
-    assert.match(job.last_error, /Too Many Requests/);
-    assert.ok(Date.parse(job.scheduled_at) - Date.now() > 80000);
-    assert.ok(await storage.getAlarm());
-  } finally { globalThis.fetch = original; }
+test("Durable Object alarm marks due posts ready without invoking a publisher",async()=>{
+ const original=globalThis.fetch;let called=false;globalThis.fetch=async()=>{called=true;throw Error("publisher should not run")};
+ const storage=fakeScheduleStorage(),queue=new ScheduleQueue({storage},{}),old=new Date(Date.now()-1000).toISOString();
+ await storage.put("job:fb",{id:"fb",body:"Ready",network:"facebook",target_type:"group",target_url:"https://www.facebook.com/groups/teacher-community/",scheduled_at:old,status:"scheduled",created_at:old,owner_id:"d".repeat(64),attempts:0});
+ try{await queue.alarm();const job=await storage.get("job:fb");assert.equal(called,false);assert.equal(job.status,"ready_to_publish");assert.ok(job.triggered_at);assert.match(job.delivery_note,/does not publish to social networks automatically/i);assert.equal(await storage.getAlarm(),null)}finally{globalThis.fetch=original}
 });
 
 test("Durable Object queue cancels only pending jobs belonging to the requesting browser", async () => {
   const storage = fakeScheduleStorage();
-  const queue = new ScheduleQueue({ storage }, { TELEGRAM_BOT_TOKEN: "bot-token" });
+  const queue = new ScheduleQueue({ storage }, {});
   const job = { id: "12345678-1234-4234-8234-123456789012", owner_id: "a".repeat(64), status: "scheduled", scheduled_at: new Date(Date.now() + 3600000).toISOString() };
   await storage.put("job:" + job.id, job);
   const url = "https://queue.internal/api/schedules/" + job.id;
