@@ -1176,3 +1176,73 @@ test("rejects Telegram trading-signal rooms from a general education groups sear
     assert.equal(b.results[0].url, "https://t.me/+teachercommunity123456");
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test("schedule API requires a configured API key", async () => {
+  const r = await worker.fetch(new Request("https://worker.example/api/schedules", {
+    method: "GET", headers: { ...origin.headers, Authorization: "Bearer wrong" }
+  }), { SCHEDULES_DB: {} });
+  assert.equal(r.status, 503);
+  assert.match((await r.json()).error, /authentication is not configured/i);
+});
+
+test("schedule API persists a timezone-aware job in D1", async () => {
+  let inserted = null;
+  const db = {
+    prepare(sql) {
+      return { bind(...args) { return { async run() { inserted = { sql, args }; return { success: true }; } }; } };
+    }
+  };
+  const r = await worker.fetch(new Request("https://worker.example/api/schedules", {
+    method: "POST",
+    headers: { ...origin.headers, Authorization: "Bearer secret", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      title: "Test announcement", body: "Hello", network: "telegram",
+      target_url: "https://t.me/example", scheduled_at: "2030-01-02T09:30:00+02:00"
+    })
+  }), { SCHEDULES_DB: db, SCHEDULE_API_KEY: "secret" });
+  const payload = await r.json();
+  assert.equal(r.status, 201);
+  assert.equal(payload.status, "scheduled");
+  assert.equal(inserted.args[5], "2030-01-02T07:30:00.000Z");
+  assert.equal(inserted.args[6], "scheduled");
+});
+
+test("schedule API rejects timestamps without an explicit timezone", async () => {
+  const db = { prepare() { throw new Error("must not write invalid input"); } };
+  const r = await worker.fetch(new Request("https://worker.example/api/schedules", {
+    method: "POST",
+    headers: { ...origin.headers, Authorization: "Bearer secret", "Content-Type": "application/json" },
+    body: JSON.stringify({
+      title: "Test", network: "telegram", target_url: "https://t.me/example",
+      scheduled_at: "2030-01-02T09:30:00"
+    })
+  }), { SCHEDULES_DB: db, SCHEDULE_API_KEY: "secret" });
+  assert.equal(r.status, 400);
+});
+
+test("scheduled event moves due jobs to due_unpublished and writes an event", async () => {
+  let updated = false;
+  let logged = false;
+  const db = {
+    prepare(sql) {
+      return { bind() {
+        if (sql.startsWith("UPDATE schedule_jobs")) return {
+          async all() {
+            updated = true;
+            return { results: [{ id: "job-1", network: "telegram", target_url: "https://t.me/example", scheduled_at: "2029-01-01T00:00:00.000Z" }] };
+          }
+        };
+        return {};
+      } };
+    },
+    async batch(statements) { logged = statements.length === 1; return []; }
+  };
+  let pending;
+  worker.scheduled({ scheduledTime: Date.now() }, { SCHEDULES_DB: db }, {
+    waitUntil(promise) { pending = promise; }
+  });
+  await pending;
+  assert.equal(updated, true);
+  assert.equal(logged, true);
+});

@@ -31,8 +31,8 @@ function responseJson(payload, status, origin) {
   if (!origin || origin === ALLOWED_ORIGIN) {
     headers.set("access-control-allow-origin", ALLOWED_ORIGIN);
     headers.set("vary", "Origin");
-    headers.set("access-control-allow-methods", "GET, OPTIONS");
-    headers.set("access-control-allow-headers", "Content-Type");
+    headers.set("access-control-allow-methods", "GET, POST, DELETE, OPTIONS");
+    headers.set("access-control-allow-headers", "Content-Type, Authorization");
     headers.set("access-control-max-age", "86400");
   }
   return new Response(status === 204 ? null : JSON.stringify(payload), { status: status || 200, headers });
@@ -1647,6 +1647,74 @@ function summarizeSearchSources(attempts) {
   };
 }
 
+async function scheduleApi(request, env, url, origin) {
+  if (!env || !env.SCHEDULES_DB) return responseJson({ error: "Persistent schedule database is not configured." }, 503, origin);
+  const expected = String(env.SCHEDULE_API_KEY || "");
+  const supplied = String(request.headers.get("Authorization") || "").replace(/^Bearer\\s+/i, "");
+  if (!expected) return responseJson({ error: "Scheduler authentication is not configured." }, 503, origin);
+  const expectedHash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(expected));
+  const suppliedHash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(supplied));
+  const a = new Uint8Array(expectedHash), b = new Uint8Array(suppliedHash);
+  let mismatch = a.length ^ b.length;
+  for (let i = 0; i < a.length; i++) mismatch |= a[i] ^ (b[i] || 0);
+  if (mismatch) return responseJson({ error: "Unauthorized." }, 401, origin);
+
+  if (request.method === "GET") {
+    const result = await env.SCHEDULES_DB.prepare(
+      "SELECT id, title, body, network, target_url, scheduled_at, status, created_at, due_at, last_error FROM schedule_jobs ORDER BY scheduled_at ASC LIMIT 200"
+    ).all();
+    return responseJson({ schedules: result.results || [] }, 200, origin);
+  }
+  if (request.method === "POST") {
+    let payload;
+    try { payload = await request.json(); } catch (_) { return responseJson({ error: "Invalid JSON body." }, 400, origin); }
+    const title = String(payload.title || "").trim().slice(0, 160);
+    const body = String(payload.body || "").trim().slice(0, 10000);
+    const network = String(payload.network || "").toLowerCase();
+    const targetUrl = String(payload.target_url || "").trim().slice(0, 1000);
+    const allowedNetworks = new Set(["facebook", "instagram", "tiktok", "telegram", "x", "linkedin", "youtube", "pinterest"]);
+    let target;
+    try { target = new URL(targetUrl); } catch (_) { target = null; }
+    const when = String(payload.scheduled_at || "");
+    const parsed = new Date(when);
+    if ((!title && !body) || !allowedNetworks.has(network) || !target || target.protocol !== "https:" ||
+        !when || Number.isNaN(parsed.getTime()) || !/(Z|[+-]\\d\\d:\\d\\d)$/i.test(when)) {
+      return responseJson({ error: "Provide post text, a supported platform, an HTTPS destination, and a timezone-aware scheduled_at." }, 400, origin);
+    }
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    await env.SCHEDULES_DB.prepare(
+      "INSERT INTO schedule_jobs (id,title,body,network,target_url,scheduled_at,status,created_at) VALUES (?,?,?,?,?,?,?,?)"
+    ).bind(id, title || "Untitled post", body, network, target.href, parsed.toISOString(), "scheduled", now).run();
+    return responseJson({ ok: true, id, status: "scheduled", scheduled_at: parsed.toISOString() }, 201, origin);
+  }
+  if (request.method === "DELETE") {
+    const id = url.pathname.split("/").pop();
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return responseJson({ error: "Invalid schedule id." }, 400, origin);
+    const result = await env.SCHEDULES_DB.prepare(
+      "DELETE FROM schedule_jobs WHERE id=? AND status='scheduled'"
+    ).bind(id).run();
+    return responseJson({ ok: true, deleted: Number(result.meta && result.meta.changes || 0) > 0 }, 200, origin);
+  }
+  return responseJson({ error: "Method not allowed." }, 405, origin);
+}
+
+async function processDueSchedules(env, now = new Date().toISOString()) {
+  if (!env || !env.SCHEDULES_DB) throw new Error("Persistent schedule database is not configured.");
+  const due = await env.SCHEDULES_DB.prepare(
+    "UPDATE schedule_jobs SET status='due_unpublished', due_at=?, last_error='No platform publishing adapter is connected.' WHERE status='scheduled' AND scheduled_at <= ? RETURNING id, network, target_url, scheduled_at"
+  ).bind(now, now).all();
+  const rows = due.results || [];
+  if (rows.length) {
+    const statements = rows.map((job) => env.SCHEDULES_DB.prepare(
+      "INSERT INTO schedule_events (id, job_id, event, detail, created_at) VALUES (?, ?, ?, ?, ?)"
+    ).bind(crypto.randomUUID(), job.id, "due_unpublished",
+      "Schedule reached its due time. Publishing was not attempted because no authorized platform adapter is configured.", now));
+    await env.SCHEDULES_DB.batch(statements);
+  }
+  return { processed: rows.length, jobs: rows };
+}
+
 export default {
   async fetch(request, env) {
     const origin = request.headers.get("Origin") || "";
@@ -1659,6 +1727,10 @@ export default {
     if (request.method === "OPTIONS") {
       return responseJson({ ok: true }, 204, origin);
     }
+    if (url.pathname === "/api/schedules" || url.pathname.startsWith("/api/schedules/")) {
+      return scheduleApi(request, env, url, origin);
+    }
+
     if (request.method !== "GET") {
       return responseJson({ error: "Method not allowed." }, 405, origin);
     }
@@ -1669,7 +1741,10 @@ export default {
         service: "smpost-search-api",
         search_configured: true,
         brave_api_configured: !!(env && env.BRAVE_API_KEY),
-        search_provider: "Brave Search API (optional), Purili, Bing, Jina, SearXNG, Reddit"
+        search_provider: "Brave Search API (optional), Purili, Bing, Jina, SearXNG, Reddit",
+        scheduler_configured: !!(env && env.SCHEDULES_DB && env.SCHEDULE_API_KEY),
+        scheduler_interval: "1 minute",
+        publishing_adapters_configured: false
       };
       // Optional live probe used by deployment validation; normal status checks stay cheap.
       if (url.searchParams.get("probe") === "1") {
@@ -1897,5 +1972,10 @@ function telegramResultMatchesType(item, targetType, topicQuery) {
         detail: String(error && error.message ? error.message : "Upstream search error").slice(0, 240)
       }, 502, origin);
     }
+  },
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(processDueSchedules(env).catch((error) => {
+      console.error("Schedule runner failed:", String(error && error.message || error));
+    }));
   }
 };
