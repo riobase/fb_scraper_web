@@ -1233,11 +1233,11 @@ test("Durable Object queue rejects Telegram, mismatched domains and timezone-les
  assert.equal((await post({...base,network:"facebook",target_url:"https://evil.example/groups/teacher"})).status,422);
  assert.equal((await post({...base,network:"facebook",target_url:"https://www.facebook.com/groups/teacher/",scheduled_at:"2030-01-02T09:30:00"})).status,400);
 });
-test("Durable Object alarm marks due posts ready without invoking a publisher",async()=>{
- const original=globalThis.fetch;let called=false;globalThis.fetch=async()=>{called=true;throw Error("publisher should not run")};
+test("Durable Object alarm attempts publishing and records unsupported destination failures",async()=>{
+ const original=globalThis.fetch;let called=false;globalThis.fetch=async()=>{called=true;throw Error("unexpected publisher request")};
  const storage=fakeScheduleStorage(),queue=new ScheduleQueue({storage},{}),old=new Date(Date.now()-1000).toISOString();
  await storage.put("job:fb",{id:"fb",body:"Ready",network:"facebook",target_type:"group",target_url:"https://www.facebook.com/groups/teacher-community/",scheduled_at:old,status:"scheduled",created_at:old,owner_id:"d".repeat(64),attempts:0});
- try{await queue.alarm();const job=await storage.get("job:fb");assert.equal(called,false);assert.equal(job.status,"ready_to_publish");assert.ok(job.triggered_at);assert.match(job.delivery_note,/does not publish to social networks automatically/i);assert.equal(await storage.getAlarm(),null)}finally{globalThis.fetch=original}
+ try{await queue.alarm();const job=await storage.get("job:fb");assert.equal(called,false);assert.equal(job.status,"failed");assert.match(job.last_error,/Facebook Group auto-publishing is not supported/i);assert.ok(job.triggered_at);assert.equal(await storage.getAlarm(),null)}finally{globalThis.fetch=original}
 });
 
 test("Durable Object queue cancels only pending jobs belonging to the requesting browser", async () => {
@@ -1253,4 +1253,38 @@ test("Durable Object queue cancels only pending jobs belonging to the requesting
   assert.equal((await right.json()).deleted, true);
   assert.equal((await storage.get("job:" + job.id)).status, "cancelled");
   assert.equal(await storage.getAlarm(), null);
+});
+
+
+test("Durable Object alarm publishes due X text posts through the connected account", async () => {
+  const original = globalThis.fetch;
+  let call = null;
+  globalThis.fetch = async (url, options) => {
+    call = { url: String(url), options };
+    return new Response(JSON.stringify({ data: { id: "tweet-123" }, id: "tweet-123" }), { status: 201 });
+  };
+  const storage = fakeScheduleStorage();
+  const queue = new ScheduleQueue({ storage }, { X_ACCESS_TOKEN: "test-user-token" });
+  const old = new Date(Date.now() - 1000).toISOString();
+  await storage.put("job:x", { id:"x", title:"Hello", body:"World", network:"x", target_type:"profile", target_url:"https://x.com/example", scheduled_at:old, status:"scheduled", owner_id:"e".repeat(64) });
+  try {
+    await queue.alarm();
+    const job = await storage.get("job:x");
+    assert.equal(job.status, "published");
+    assert.equal(job.remote_id, "tweet-123");
+    assert.equal(call.url, "https://api.x.com/2/tweets");
+    assert.equal(call.options.headers.Authorization, "Bearer test-user-token");
+    assert.deepEqual(JSON.parse(call.options.body), { text:"Hello\\n\\nWorld" });
+  } finally { globalThis.fetch = original; }
+});
+
+test("due X jobs fail clearly without publishing credentials", async () => {
+  const storage = fakeScheduleStorage();
+  const queue = new ScheduleQueue({ storage }, {});
+  const old = new Date(Date.now() - 1000).toISOString();
+  await storage.put("job:x-no-auth", { id:"x-no-auth", body:"Hello", network:"x", target_type:"profile", target_url:"https://x.com/example", scheduled_at:old, status:"scheduled", owner_id:"f".repeat(64) });
+  await queue.alarm();
+  const job = await storage.get("job:x-no-auth");
+  assert.equal(job.status, "failed");
+  assert.match(job.last_error, /X_ACCESS_TOKEN/);
 });
