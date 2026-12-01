@@ -1244,6 +1244,7 @@ test("scheduled event marks unsupported destinations due_unpublished", async () 
       return {
         bind(...args) {
           return {
+            sql, args,
             async run() { return { success: true }; },
             async all() {
               if (sql.includes("RETURNING id, title, body")) {
@@ -1289,6 +1290,7 @@ test("due Telegram jobs publish and record the message ID", async () => {
       return {
         bind(...args) {
           return {
+            sql, args,
             async run() { return { success: true }; },
             async all() {
               if (sql.includes("RETURNING id, title, body")) {
@@ -1337,6 +1339,7 @@ test("Telegram rate limits requeue posts using retry_after", async () => {
     prepare(sql) {
       return { bind(...args) {
         return {
+          sql, args,
           async run() { return { success: true }; },
           async all() {
             return { results: sql.includes("RETURNING id, title, body") ? [{
