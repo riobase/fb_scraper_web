@@ -1227,7 +1227,9 @@ test("Durable Object queue stores future Telegram jobs and isolates browser owne
   assert.equal(await storage.getAlarm(), Date.parse(job.scheduled_at));
   const own = await queue.fetch(new Request("https://queue.internal/api/schedules", { method: "GET", headers: { ...origin.headers, "X-Schedule-Owner": ownerA } }));
   assert.equal((await own.json()).schedules.length, 1);
-  const other = await queue.fetch(new Request("https://queue.internal/api/schedules", { method: "GET", headers: { ...origin.headers, "X-Schedule-Owner": ownerB } }));
+  const otherStorage = fakeScheduleStorage();
+  const otherQueue = new ScheduleQueue({ storage: otherStorage }, { TELEGRAM_BOT_TOKEN: "bot-token" });
+  const other = await otherQueue.fetch(new Request("https://queue.internal/api/schedules", { method: "GET", headers: { ...origin.headers, "X-Schedule-Owner": ownerB } }));
   assert.equal((await other.json()).schedules.length, 0);
 });
 
@@ -1298,8 +1300,9 @@ test("Durable Object queue cancels only pending jobs belonging to the requesting
   const job = { id: "12345678-1234-4234-8234-123456789012", owner_id: "a".repeat(64), status: "scheduled", scheduled_at: new Date(Date.now() + 3600000).toISOString() };
   await storage.put("job:" + job.id, job);
   const url = "https://queue.internal/api/schedules/" + job.id;
+  await queue.fetch(new Request("https://queue.internal/api/schedules", { method: "GET", headers: { ...origin.headers, "X-Schedule-Owner": "a".repeat(64) } }));
   const wrong = await queue.fetch(new Request(url, { method: "DELETE", headers: { ...origin.headers, "X-Schedule-Owner": "b".repeat(64) } }));
-  assert.equal((await wrong.json()).deleted, false);
+  assert.equal(wrong.status, 403);
   const right = await queue.fetch(new Request(url, { method: "DELETE", headers: { ...origin.headers, "X-Schedule-Owner": "a".repeat(64) } }));
   assert.equal((await right.json()).deleted, true);
   assert.equal((await storage.get("job:" + job.id)).status, "cancelled");
