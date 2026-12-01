@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker from "../worker.mjs";
+import worker, { ScheduleQueue } from "../worker.mjs";
 
 const originalFetch = globalThis.fetch;
 const origin = { headers: { Origin: "https://riobase.github.io" } };
@@ -1178,205 +1178,130 @@ test("rejects Telegram trading-signal rooms from a general education groups sear
 });
 
 
-test("schedule API requires an owner-scoped browser token", async () => {
-  const r = await worker.fetch(new Request("https://worker.example/api/schedules", { method: "GET", headers: origin.headers }), { SCHEDULES_DB: {} });
-  assert.equal(r.status, 401);
-  assert.match((await r.json()).error, /valid schedule access token/i);
+function fakeScheduleStorage() {
+  const values = new Map();
+  let alarm = null;
+  return {
+    values,
+    async list(options = {}) { return new Map(Array.from(values.entries()).filter(([key]) => !options.prefix || key.startsWith(options.prefix))); },
+    async get(key) { return values.get(key); },
+    async put(key, value) { values.set(key, structuredClone(value)); },
+    async delete(key) { return values.delete(key); },
+    async getAlarm() { return alarm; },
+    async setAlarm(value) { alarm = value instanceof Date ? value.getTime() : Number(value); },
+    async deleteAlarm() { alarm = null; }
+  };
+}
+
+test("schedule API requires a private browser token", async () => {
+  const missing = await worker.fetch(new Request("https://worker.example/api/schedules", { method: "GET", headers: origin.headers }), {});
+  assert.equal(missing.status, 401);
+  assert.match((await missing.json()).error, /valid schedule access token/i);
 });
 
-test("schedule API persists Telegram jobs under a private browser owner", async () => {
+test("schedule API hashes browser token before forwarding to Durable Object", async () => {
   const token = "a".repeat(64);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
   const ownerId = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  let inserted = null;
-  let selectedOwner = null;
-  const db = { prepare(sql) { return { bind(...args) {
-    if (sql.includes("INSERT INTO schedule_jobs")) return { async run() { inserted = { sql, args }; return { success: true }; } };
-    if (sql.includes("WHERE owner_id=?")) return { async all() { selectedOwner = args[0]; return { results: [] }; } };
-    throw new Error("Unexpected SQL: " + sql);
-  } }; } };
-  const headers = { ...origin.headers, Authorization: "Bearer " + token, "Content-Type": "application/json" };
-  const r = await worker.fetch(new Request("https://worker.example/api/schedules", {
-    method: "POST", headers,
-    body: JSON.stringify({ title: "", body: "Hello from the server queue", network: "telegram", target_url: "https://t.me/example", scheduled_at: "2030-01-02T09:30:00+02:00" })
-  }), { SCHEDULES_DB: db, TELEGRAM_BOT_TOKEN: "bot-token" });
+  let forwardedOwner = null;
+  const namespace = { idFromName(name) { assert.equal(name, "smpost-global-schedule-queue"); return "queue-id"; }, get(id) { assert.equal(id, "queue-id"); return { async fetch(request) { forwardedOwner = request.headers.get("X-Schedule-Owner"); return new Response(JSON.stringify({ schedules: [], publisher_ready: true }), { headers: { "content-type": "application/json" } }); } }; } };
+  const r = await worker.fetch(new Request("https://worker.example/api/schedules", { method: "GET", headers: { ...origin.headers, Authorization: "Bearer " + token } }), { SCHEDULE_QUEUE: namespace });
+  assert.equal(r.status, 200);
+  assert.equal(forwardedOwner, ownerId);
+});
+
+test("Durable Object queue stores future Telegram jobs and isolates browser owners", async () => {
+  const storage = fakeScheduleStorage();
+  const queue = new ScheduleQueue({ storage }, { TELEGRAM_BOT_TOKEN: "bot-token" });
+  const ownerA = "a".repeat(64), ownerB = "b".repeat(64);
+  const r = await queue.fetch(new Request("https://queue.internal/api/schedules", {
+    method: "POST", headers: { ...origin.headers, "X-Schedule-Owner": ownerA, "Content-Type": "application/json" },
+    body: JSON.stringify({ title: "", body: "Hello scheduled channel", network: "telegram", target_url: "https://t.me/example_channel", scheduled_at: "2030-01-02T09:30:00+02:00" })
+  }));
   const payload = await r.json();
   assert.equal(r.status, 201);
   assert.equal(payload.status, "scheduled");
-  assert.equal(payload.publisher_ready, true);
-  assert.equal(inserted.args[5], "2030-01-02T07:30:00.000Z");
-  assert.equal(inserted.args[6], "scheduled");
-  assert.equal(inserted.args[8], ownerId);
-  const list = await worker.fetch(new Request("https://worker.example/api/schedules", { method: "GET", headers }), { SCHEDULES_DB: db });
-  assert.equal(list.status, 200);
-  assert.equal(selectedOwner, ownerId);
+  const job = await storage.get("job:" + payload.id);
+  assert.equal(job.owner_id, ownerA);
+  assert.equal(job.scheduled_at, "2030-01-02T07:30:00.000Z");
+  assert.equal(await storage.getAlarm(), Date.parse(job.scheduled_at));
+  const own = await queue.fetch(new Request("https://queue.internal/api/schedules", { method: "GET", headers: { ...origin.headers, "X-Schedule-Owner": ownerA } }));
+  assert.equal((await own.json()).schedules.length, 1);
+  const other = await queue.fetch(new Request("https://queue.internal/api/schedules", { method: "GET", headers: { ...origin.headers, "X-Schedule-Owner": ownerB } }));
+  assert.equal((await other.json()).schedules.length, 0);
 });
 
-test("schedule API rejects unconfigured Telegram publishing before storing a job", async () => {
-  const db = { prepare() { throw new Error("must not write without a bot token"); } };
-  const r = await worker.fetch(new Request("https://worker.example/api/schedules", {
-    method: "POST", headers: { ...origin.headers, Authorization: "Bearer " + "b".repeat(64), "Content-Type": "application/json" },
-    body: JSON.stringify({ title: "Test", network: "telegram", target_url: "https://t.me/example", scheduled_at: "2030-01-02T09:30:00+02:00" })
-  }), { SCHEDULES_DB: db });
+test("Durable Object queue refuses Telegram jobs without a bot token", async () => {
+  const storage = fakeScheduleStorage();
+  const queue = new ScheduleQueue({ storage }, {});
+  const r = await queue.fetch(new Request("https://queue.internal/api/schedules", {
+    method: "POST", headers: { ...origin.headers, "X-Schedule-Owner": "a".repeat(64), "Content-Type": "application/json" },
+    body: JSON.stringify({ body: "Hello", network: "telegram", target_url: "https://t.me/example_channel", scheduled_at: "2030-01-02T09:30:00+02:00" })
+  }));
   assert.equal(r.status, 503);
   assert.match((await r.json()).error, /TELEGRAM_BOT_TOKEN/i);
+  assert.equal((await queue.jobs()).length, 0);
 });
 
-test("schedule API rejects unsupported automatic publishers", async () => {
-  const db = { prepare() { throw new Error("must not write unsupported jobs"); } };
-  const r = await worker.fetch(new Request("https://worker.example/api/schedules", {
-    method: "POST", headers: { ...origin.headers, Authorization: "Bearer " + "c".repeat(64), "Content-Type": "application/json" },
-    body: JSON.stringify({ title: "Test", network: "facebook", target_url: "https://www.facebook.com/groups/example", scheduled_at: "2030-01-02T09:30:00+02:00" })
-  }), { SCHEDULES_DB: db, TELEGRAM_BOT_TOKEN: "bot-token" });
-  assert.equal(r.status, 422);
-  assert.match((await r.json()).error, /only for Telegram/i);
+test("Durable Object queue rejects unsupported platforms, private invite links and timezone-less times", async () => {
+  const storage = fakeScheduleStorage();
+  const queue = new ScheduleQueue({ storage }, { TELEGRAM_BOT_TOKEN: "bot-token" });
+  const request = (body) => queue.fetch(new Request("https://queue.internal/api/schedules", { method: "POST", headers: { ...origin.headers, "X-Schedule-Owner": "c".repeat(64), "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+  assert.equal((await request({ body: "hello", network: "facebook", target_url: "https://facebook.com/groups/example", scheduled_at: "2030-01-02T09:30:00Z" })).status, 422);
+  assert.equal((await request({ body: "hello", network: "telegram", target_url: "https://t.me/+privateinvite12345", scheduled_at: "2030-01-02T09:30:00Z" })).status, 400);
+  assert.equal((await request({ body: "hello", network: "telegram", target_url: "https://t.me/example_channel", scheduled_at: "2030-01-02T09:30:00" })).status, 400);
 });
 
-test("schedule API rejects Telegram private invite links", async () => {
-  const db = { prepare() { throw new Error("must not write invalid input"); } };
-  const r = await worker.fetch(new Request("https://worker.example/api/schedules", {
-    method: "POST", headers: { ...origin.headers, Authorization: "Bearer " + "d".repeat(64), "Content-Type": "application/json" },
-    body: JSON.stringify({ title: "Test", network: "telegram", target_url: "https://t.me/+privateinvite12345", scheduled_at: "2030-01-02T09:30:00+02:00" })
-  }), { SCHEDULES_DB: db, TELEGRAM_BOT_TOKEN: "bot-token" });
-  assert.equal(r.status, 400);
-  assert.match((await r.json()).error, /public t.me username/i);
-});
-
-test("schedule API rejects timestamps without an explicit timezone", async () => {
-  const db = { prepare() { throw new Error("must not write invalid input"); } };
-  const r = await worker.fetch(new Request("https://worker.example/api/schedules", {
-    method: "POST", headers: { ...origin.headers, Authorization: "Bearer " + "e".repeat(64), "Content-Type": "application/json" },
-    body: JSON.stringify({ title: "Test", network: "telegram", target_url: "https://t.me/example", scheduled_at: "2030-01-02T09:30:00" })
-  }), { SCHEDULES_DB: db, TELEGRAM_BOT_TOKEN: "bot-token" });
-  assert.equal(r.status, 400);
-});
-test("scheduled event marks unsupported destinations due_unpublished", async () => {
-  let claimed = false;
-  let statements = [];
-  const db = {
-    prepare(sql) {
-      return {
-        bind(...args) {
-          return {
-            sql, args,
-            async run() { return { success: true }; },
-            async all() {
-              if (sql.includes("RETURNING id, title, body")) {
-                claimed = true;
-                return { results: [{
-                  id: "job-1", title: "Test", body: "Hello", network: "facebook",
-                  target_url: "https://www.facebook.com/groups/example",
-                  scheduled_at: "2029-01-01T00:00:00.000Z", attempts: 1
-                }] };
-              }
-              return { results: [] };
-            }
-          };
-        }
-      };
-    },
-    async batch(items) { statements.push(items); return []; }
-  };
-  let pending;
-  worker.scheduled({ scheduledTime: "2029-01-01T00:00:00.000Z" }, { SCHEDULES_DB: db }, {
-    waitUntil(promise) { pending = promise; }
-  });
-  await pending;
-  assert.equal(claimed, true);
-  assert.equal(statements.length, 1);
-  assert.equal(statements[0][0].args[0], "due_unpublished");
-  assert.equal(statements[0][1].args[2], "blocked");
-});
-
-test("due Telegram jobs publish and record the message ID", async () => {
+test("Durable Object alarm publishes a due Telegram post and records message ID", async () => {
   const original = globalThis.fetch;
   let requestBody = null;
-  let statements = [];
   globalThis.fetch = async (url, options) => {
     assert.match(String(url), /^https:\/\/api\.telegram\.org\/botbot-token\/sendMessage$/);
     requestBody = JSON.parse(options.body);
-    return new Response(JSON.stringify({
-      ok: true, result: { message_id: 731, chat: { id: -10012345 } }
-    }), { status: 200, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 731, chat: { id: -10012345 } } }), { status: 200, headers: { "content-type": "application/json" } });
   };
-  const db = {
-    prepare(sql) {
-      return {
-        bind(...args) {
-          return {
-            sql, args,
-            async run() { return { success: true }; },
-            async all() {
-              if (sql.includes("RETURNING id, title, body")) {
-                return { results: [{
-                  id: "job-telegram", title: "Announcement", body: "Hello channel",
-                  network: "telegram", target_url: "https://t.me/example_channel",
-                  scheduled_at: "2029-01-01T00:00:00.000Z", attempts: 1
-                }] };
-              }
-              return { results: [] };
-            }
-          };
-        }
-      };
-    },
-    async batch(items) { statements.push(items); return []; }
-  };
+  const storage = fakeScheduleStorage();
+  const queue = new ScheduleQueue({ storage }, { TELEGRAM_BOT_TOKEN: "bot-token" });
+  const old = new Date(Date.now() - 1000).toISOString();
+  await storage.put("job:job-telegram", { id: "job-telegram", title: "Announcement", body: "Hello channel", network: "telegram", target_url: "https://t.me/example_channel", scheduled_at: old, status: "scheduled", created_at: old, owner_id: "d".repeat(64), attempts: 0 });
   try {
-    let pending;
-    worker.scheduled({ scheduledTime: "2029-01-01T00:00:00.000Z" }, {
-      SCHEDULES_DB: db, TELEGRAM_BOT_TOKEN: "bot-token"
-    }, { waitUntil(promise) { pending = promise; } });
-    await pending;
-    assert.deepEqual(requestBody, {
-      chat_id: "@example_channel",
-      text: "Announcement\n\nHello channel",
-      disable_web_page_preview: true
-    });
-    assert.equal(statements.length, 1);
-    assert.equal(statements[0][0].args[0], "published");
-    assert.equal(statements[0][0].args[4], "731");
-    assert.equal(statements[0][1].args[2], "published");
-  } finally {
-    globalThis.fetch = original;
-  }
+    await queue.alarm();
+    const job = await storage.get("job:job-telegram");
+    assert.deepEqual(requestBody, { chat_id: "@example_channel", text: "Announcement\\n\\nHello channel", disable_web_page_preview: true });
+    assert.equal(job.status, "published");
+    assert.equal(job.platform_message_id, "731");
+    assert.ok(job.published_at);
+    assert.equal(await storage.getAlarm(), null);
+  } finally { globalThis.fetch = original; }
 });
 
-test("Telegram rate limits requeue posts using retry_after", async () => {
+test("Durable Object alarm retries Telegram rate limits at retry_after", async () => {
   const original = globalThis.fetch;
-  globalThis.fetch = async () => new Response(JSON.stringify({
-    ok: false, error_code: 429, description: "Too Many Requests",
-    parameters: { retry_after: 90 }
-  }), { status: 429, headers: { "content-type": "application/json" } });
-  let outcome = null;
-  const db = {
-    prepare(sql) {
-      return { bind(...args) {
-        return {
-          sql, args,
-          async run() { return { success: true }; },
-          async all() {
-            return { results: sql.includes("RETURNING id, title, body") ? [{
-              id: "job-retry", title: "Retry", body: "Please retry", network: "telegram",
-              target_url: "https://t.me/example_channel",
-              scheduled_at: "2029-01-01T00:00:00.000Z", attempts: 1
-            }] : [] };
-          }
-        };
-      } };
-    },
-    async batch(items) { outcome = items[0]; return []; }
-  };
+  globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, error_code: 429, description: "Too Many Requests", parameters: { retry_after: 90 } }), { status: 429, headers: { "content-type": "application/json" } });
+  const storage = fakeScheduleStorage();
+  const queue = new ScheduleQueue({ storage }, { TELEGRAM_BOT_TOKEN: "bot-token" });
+  const old = new Date(Date.now() - 1000).toISOString();
+  await storage.put("job:job-retry", { id: "job-retry", title: "Retry", body: "Please retry", network: "telegram", target_url: "https://t.me/example_channel", scheduled_at: old, status: "scheduled", created_at: old, owner_id: "e".repeat(64), attempts: 0 });
   try {
-    let pending;
-    worker.scheduled({ scheduledTime: "2029-01-01T00:00:00.000Z" }, {
-      SCHEDULES_DB: db, TELEGRAM_BOT_TOKEN: "bot-token"
-    }, { waitUntil(promise) { pending = promise; } });
-    await pending;
-    assert.equal(outcome.args[0], "scheduled");
-    assert.equal(outcome.args[1], "2029-01-01T00:01:30.000Z");
-    assert.match(outcome.args[5], /Too Many Requests/);
-  } finally {
-    globalThis.fetch = original;
-  }
+    await queue.alarm();
+    const job = await storage.get("job:job-retry");
+    assert.equal(job.status, "scheduled");
+    assert.match(job.last_error, /Too Many Requests/);
+    assert.ok(Date.parse(job.scheduled_at) - Date.now() > 80000);
+    assert.ok(await storage.getAlarm());
+  } finally { globalThis.fetch = original; }
+});
+
+test("Durable Object queue cancels only pending jobs belonging to the requesting browser", async () => {
+  const storage = fakeScheduleStorage();
+  const queue = new ScheduleQueue({ storage }, { TELEGRAM_BOT_TOKEN: "bot-token" });
+  const job = { id: "12345678-1234-4234-8234-123456789012", owner_id: "a".repeat(64), status: "scheduled", scheduled_at: new Date(Date.now() + 3600000).toISOString() };
+  await storage.put("job:" + job.id, job);
+  const url = "https://queue.internal/api/schedules/" + job.id;
+  const wrong = await queue.fetch(new Request(url, { method: "DELETE", headers: { ...origin.headers, "X-Schedule-Owner": "b".repeat(64) } }));
+  assert.equal((await wrong.json()).deleted, false);
+  const right = await queue.fetch(new Request(url, { method: "DELETE", headers: { ...origin.headers, "X-Schedule-Owner": "a".repeat(64) } }));
+  assert.equal((await right.json()).deleted, true);
+  assert.equal((await storage.get("job:" + job.id)).status, "cancelled");
+  assert.equal(await storage.getAlarm(), null);
 });

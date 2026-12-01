@@ -1713,120 +1713,147 @@ async function publishTelegram(job, env) {
 }
 
 async function scheduleApi(request, env, url, origin) {
-  if (!env || !env.SCHEDULES_DB) return responseJson({ error: "Persistent schedule database is not configured." }, 503, origin);
-  const supplied = String(request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  const supplied = String(request.headers.get("Authorization") || "").replace(/^Bearer\\s+/i, "").trim();
   if (!/^[A-Za-z0-9_-]{43,128}$/.test(supplied)) return responseJson({ error: "This browser has no valid schedule access token. Refresh the app to create one." }, 401, origin);
+  if (!env || !env.SCHEDULE_QUEUE) return responseJson({ error: "Persistent schedule queue is not configured on this Worker." }, 503, origin);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(supplied));
   const ownerId = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-
-  if (request.method === "GET") {
-    const result = await env.SCHEDULES_DB.prepare(
-      "SELECT id, title, body, network, target_url, scheduled_at, status, created_at, due_at, last_error, attempts, claimed_at, published_at, platform_message_id FROM schedule_jobs WHERE owner_id=? ORDER BY scheduled_at ASC LIMIT 200"
-    ).bind(ownerId).all();
-    return responseJson({ schedules: result.results || [] }, 200, origin);
-  }
-  if (request.method === "POST") {
-    let payload;
-    try { payload = await request.json(); } catch (_) { return responseJson({ error: "Invalid JSON body." }, 400, origin); }
-    const title = String(payload.title || "").trim().slice(0, 160);
-    const body = String(payload.body || "").trim().slice(0, 10000);
-    const network = String(payload.network || "").toLowerCase();
-    const targetUrl = String(payload.target_url || "").trim().slice(0, 1000);
-    let target;
-    try { target = new URL(targetUrl); } catch (_) { target = null; }
-    const when = String(payload.scheduled_at || "");
-    const parsed = new Date(when);
-    if ((!title && !body) || !when || Number.isNaN(parsed.getTime()) || !/(Z|[+-]\d\d:\d\d)$/i.test(when) || parsed.getTime() <= Date.now()) {
-      return responseJson({ error: "Provide post text and a future timezone-aware scheduled_at." }, 400, origin);
-    }
-    if (network !== "telegram") {
-      return responseJson({ error: "Automatic publishing is currently implemented only for Telegram. This destination cannot be automatically published." }, 422, origin);
-    }
-    if (!env.TELEGRAM_BOT_TOKEN) {
-      return responseJson({ error: "Telegram publishing is not enabled on this Worker. Configure the TELEGRAM_BOT_TOKEN secret first." }, 503, origin);
-    }
-    if (!telegramUsernameFromUrl(target && target.href)) {
-      return responseJson({ error: "Telegram scheduled publishing requires a public t.me username URL. Private invite links cannot be published to by a bot." }, 400, origin);
-    }
-    const id = crypto.randomUUID();
-    const now = new Date().toISOString();
-    await env.SCHEDULES_DB.prepare(
-      "INSERT INTO schedule_jobs (id,title,body,network,target_url,scheduled_at,status,created_at,owner_id) VALUES (?,?,?,?,?,?,?,?,?)"
-    ).bind(id, title, body, network, target.href, parsed.toISOString(), "scheduled", now, ownerId).run();
-    return responseJson({ ok: true, id, status: "scheduled", scheduled_at: parsed.toISOString(), publisher_ready: true }, 201, origin);
-  }
-  if (request.method === "DELETE") {
-    const id = url.pathname.split("/").pop();
-    if (!/^[0-9a-f-]{36}$/i.test(id)) return responseJson({ error: "Invalid schedule id." }, 400, origin);
-    const result = await env.SCHEDULES_DB.prepare(
-      "DELETE FROM schedule_jobs WHERE id=? AND owner_id=? AND status='scheduled'"
-    ).bind(id, ownerId).run();
-    return responseJson({ ok: true, deleted: Number(result.meta && result.meta.changes || 0) > 0 }, 200, origin);
-  }
-  return responseJson({ error: "Method not allowed." }, 405, origin);
+  const headers = new Headers(request.headers);
+  headers.set("X-Schedule-Owner", ownerId);
+  const body = ["GET", "HEAD"].includes(request.method) ? undefined : await request.arrayBuffer();
+  const internalUrl = new URL(url.pathname + url.search, "https://schedule-queue.internal");
+  const forwarded = new Request(internalUrl, { method: request.method, headers, body });
+  const id = env.SCHEDULE_QUEUE.idFromName("smpost-global-schedule-queue");
+  return env.SCHEDULE_QUEUE.get(id).fetch(forwarded);
 }
-async function processDueSchedules(env, now = new Date().toISOString()) {
-  if (!env || !env.SCHEDULES_DB) throw new Error("Persistent schedule database is not configured.");
-  const nowMs = Date.parse(now);
-  if (!Number.isFinite(nowMs)) throw new Error("Schedule runner received an invalid timestamp.");
-  const leaseExpired = new Date(nowMs - 5 * 60 * 1000).toISOString();
-
-  await env.SCHEDULES_DB.prepare(
-    "UPDATE schedule_jobs SET status='scheduled', claimed_at=NULL, last_error='Recovered an interrupted publishing attempt.' WHERE status='publishing' AND claimed_at <= ?"
-  ).bind(leaseExpired).run();
-
-  const claimed = await env.SCHEDULES_DB.prepare(
-    "UPDATE schedule_jobs SET status='publishing', claimed_at=?, attempts=attempts+1, last_error=NULL WHERE id IN (SELECT id FROM schedule_jobs WHERE status='scheduled' AND scheduled_at <= ? ORDER BY scheduled_at LIMIT 25) RETURNING id, title, body, network, target_url, scheduled_at, attempts"
-  ).bind(now, now).all();
-  const rows = claimed.results || [];
-  const outcomes = [];
-
-  for (const job of rows) {
-    const result = job.network === "telegram"
-      ? await publishTelegram(job, env)
-      : { state: "blocked", error: "No approved publisher adapter is configured for " + job.network + "." };
-
-    let status, nextTime = job.scheduled_at, publishedAt = null, platformMessageId = null, event, detail;
-    if (result.state === "published") {
-      status = "published";
-      publishedAt = now;
-      platformMessageId = result.platformMessageId || null;
-      event = "published";
-      detail = "Telegram accepted the message. Platform message ID: " + (platformMessageId || "not returned");
-    } else if (result.state === "retry" && Number(job.attempts || 1) < 5) {
-      status = "scheduled";
-      const waitSeconds = Math.max(30, Math.min(3600, Number(result.retryAfterSeconds || 60)));
-      nextTime = new Date(nowMs + waitSeconds * 1000).toISOString();
-      event = "retry_scheduled";
-      detail = result.error;
-    } else if (result.state === "blocked") {
-      status = "due_unpublished";
-      event = "blocked";
-      detail = result.error;
-    } else {
-      status = "failed";
-      event = "failed";
-      detail = result.error;
-    }
-
-    const update = env.SCHEDULES_DB.prepare(
-      "UPDATE schedule_jobs SET status=?, scheduled_at=?, claimed_at=NULL, due_at=?, published_at=?, platform_message_id=?, last_error=? WHERE id=?"
-    ).bind(status, nextTime, now, publishedAt, platformMessageId, status === "published" ? null : result.error, job.id);
-    const log = env.SCHEDULES_DB.prepare(
-      "INSERT INTO schedule_events (id, job_id, event, detail, created_at) VALUES (?, ?, ?, ?, ?)"
-    ).bind(crypto.randomUUID(), job.id, event, String(detail || "").slice(0, 500), now);
-    await env.SCHEDULES_DB.batch([update, log]);
-    outcomes.push({ id: job.id, status, error: result.error || null });
+export class ScheduleQueue {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    this.storage = ctx.storage;
   }
 
-  return {
-    processed: rows.length,
-    published: outcomes.filter((item) => item.status === "published").length,
-    failed: outcomes.filter((item) => item.status === "failed").length,
-    blocked: outcomes.filter((item) => item.status === "due_unpublished").length,
-    retried: outcomes.filter((item) => item.status === "scheduled").length,
-    jobs: outcomes
-  };
+  async jobs() {
+    const rows = await this.storage.list({ prefix: "job:", limit: 10000 });
+    return Array.from(rows.entries());
+  }
+
+  async armNext() {
+    const entries = await this.jobs();
+    const next = entries.map(([, job]) => job)
+      .filter((job) => job && job.status === "scheduled" && Number.isFinite(Date.parse(job.scheduled_at)))
+      .sort((a, b) => Date.parse(a.scheduled_at) - Date.parse(b.scheduled_at))[0];
+    if (next) await this.storage.setAlarm(Math.max(Date.now() + 100, Date.parse(next.scheduled_at)));
+    else await this.storage.deleteAlarm();
+  }
+
+  async fetch(request) {
+    const origin = request.headers.get("Origin") || "";
+    const ownerId = String(request.headers.get("X-Schedule-Owner") || "");
+    if (!/^[a-f0-9]{64}$/i.test(ownerId)) return responseJson({ error: "Invalid schedule owner." }, 401, origin);
+    const url = new URL(request.url);
+
+    if (request.method === "GET") {
+      const schedules = (await this.jobs()).map(([, job]) => job)
+        .filter((job) => job && job.owner_id === ownerId)
+        .sort((a, b) => Date.parse(a.scheduled_at) - Date.parse(b.scheduled_at))
+        .slice(0, 200);
+      return responseJson({ schedules, publisher_ready: !!this.env.TELEGRAM_BOT_TOKEN }, 200, origin);
+    }
+
+    if (request.method === "POST") {
+      let payload;
+      try { payload = await request.json(); } catch (_) { return responseJson({ error: "Invalid JSON body." }, 400, origin); }
+      const title = String(payload.title || "").trim().slice(0, 160);
+      const body = String(payload.body || "").trim().slice(0, 10000);
+      const network = String(payload.network || "").toLowerCase();
+      const targetUrl = String(payload.target_url || "").trim().slice(0, 1000);
+      let target;
+      try { target = new URL(targetUrl); } catch (_) { target = null; }
+      const when = String(payload.scheduled_at || "");
+      const parsed = new Date(when);
+      if ((!title && !body) || !when || Number.isNaN(parsed.getTime()) || !/(Z|[+-]\\d\\d:\\d\\d)$/i.test(when) || parsed.getTime() <= Date.now()) {
+        return responseJson({ error: "Provide post text and a future timezone-aware scheduled_at." }, 400, origin);
+      }
+      if (network !== "telegram") return responseJson({ error: "Automatic publishing is currently implemented only for Telegram. This destination cannot be automatically published." }, 422, origin);
+      if (!this.env.TELEGRAM_BOT_TOKEN) return responseJson({ error: "Telegram publishing is not enabled on this Worker. Configure the TELEGRAM_BOT_TOKEN secret first." }, 503, origin);
+      if (!telegramUsernameFromUrl(target && target.href)) return responseJson({ error: "Telegram scheduled publishing requires a public t.me username URL. Private invite links cannot be published to by a bot." }, 400, origin);
+      const id = crypto.randomUUID();
+      const now = new Date().toISOString();
+      const job = { id, title, body, network, target_url: target.href, scheduled_at: parsed.toISOString(), status: "scheduled", created_at: now, owner_id: ownerId, due_at: null, last_error: null, attempts: 0, claimed_at: null, published_at: null, platform_message_id: null };
+      await this.storage.put("job:" + id, job);
+      await this.armNext();
+      return responseJson({ ok: true, id, status: "scheduled", scheduled_at: job.scheduled_at, publisher_ready: true }, 201, origin);
+    }
+
+    if (request.method === "DELETE") {
+      const id = url.pathname.split("/").pop();
+      if (!/^[0-9a-f-]{36}$/i.test(id)) return responseJson({ error: "Invalid schedule id." }, 400, origin);
+      const key = "job:" + id;
+      const job = await this.storage.get(key);
+      const deleted = !!job && job.owner_id === ownerId && job.status === "scheduled";
+      if (deleted) {
+        job.status = "cancelled";
+        job.cancelled_at = new Date().toISOString();
+        await this.storage.put(key, job);
+        await this.armNext();
+      }
+      return responseJson({ ok: true, deleted }, 200, origin);
+    }
+    return responseJson({ error: "Method not allowed." }, 405, origin);
+  }
+
+  async alarm() {
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    try {
+      let entries = await this.jobs();
+      for (const [key, job] of entries) {
+        if (job && job.status === "publishing" && Date.parse(job.claimed_at || 0) <= nowMs - 5 * 60 * 1000) {
+          job.status = "scheduled";
+          job.claimed_at = null;
+          job.scheduled_at = now;
+          job.last_error = "Recovered an interrupted publishing attempt; verify delivery before resending.";
+          await this.storage.put(key, job);
+        }
+      }
+      entries = await this.jobs();
+      const due = entries.filter(([, job]) => job && job.status === "scheduled" && Date.parse(job.scheduled_at) <= nowMs)
+        .sort((a, b) => Date.parse(a[1].scheduled_at) - Date.parse(b[1].scheduled_at))
+        .slice(0, 25);
+      for (const [key, job] of due) {
+        job.status = "publishing";
+        job.claimed_at = now;
+        job.attempts = Number(job.attempts || 0) + 1;
+        job.last_error = null;
+        await this.storage.put(key, job);
+        let result;
+        try { result = await publishTelegram(job, this.env); }
+        catch (error) { result = { state: "retry", error: "Publishing runner error: " + String(error && error.message || error).slice(0, 180), retryAfterSeconds: 60 }; }
+        job.claimed_at = null;
+        job.due_at = now;
+        if (result.state === "published") {
+          job.status = "published";
+          job.published_at = now;
+          job.platform_message_id = result.platformMessageId || null;
+          job.last_error = null;
+        } else if (result.state === "retry" && job.attempts < 5) {
+          job.status = "scheduled";
+          const waitSeconds = Math.max(30, Math.min(3600, Number(result.retryAfterSeconds || 60)));
+          job.scheduled_at = new Date(nowMs + waitSeconds * 1000).toISOString();
+          job.last_error = result.error || "Temporary publishing error";
+        } else if (result.state === "blocked") {
+          job.status = "due_unpublished";
+          job.last_error = result.error || "Publishing adapter unavailable";
+        } else {
+          job.status = "failed";
+          job.last_error = result.error || "Publishing failed";
+        }
+        job.last_event = job.status === "published" ? "published" : job.status === "scheduled" ? "retry_scheduled" : job.status;
+        await this.storage.put(key, job);
+      }
+    } finally { await this.armNext(); }
+  }
 }
 
 export default {
@@ -1856,9 +1883,9 @@ export default {
         search_configured: true,
         brave_api_configured: !!(env && env.BRAVE_API_KEY),
         search_provider: "Brave Search API (optional), Purili, Bing, Jina, SearXNG, Reddit",
-        scheduler_configured: !!(env && env.SCHEDULES_DB),
+        scheduler_configured: !!(env && env.SCHEDULE_QUEUE),
         scheduler_auth: "browser-scoped private tokens",
-        scheduler_interval: "1 minute",
+        scheduler_interval: "persistent Durable Object alarm at the next scheduled time",
         publishing_adapters_configured: !!(env && env.TELEGRAM_BOT_TOKEN),
         publishing_adapters: { telegram: !!(env && env.TELEGRAM_BOT_TOKEN) }
       };
@@ -2088,13 +2115,5 @@ function telegramResultMatchesType(item, targetType, topicQuery) {
         detail: String(error && error.message ? error.message : "Upstream search error").slice(0, 240)
       }, 502, origin);
     }
-  },
-  async scheduled(event, env, ctx) {
-    const scheduledTime = Number.isFinite(Date.parse(event && event.scheduledTime))
-      ? new Date(event.scheduledTime).toISOString()
-      : new Date().toISOString();
-    ctx.waitUntil(processDueSchedules(env, scheduledTime).catch((error) => {
-      console.error("Schedule runner failed:", String(error && error.message || error));
-    }));
   }
 };
