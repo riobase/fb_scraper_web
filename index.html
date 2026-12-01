@@ -155,6 +155,7 @@
   <div id="scheduleTimes" class="hoursGrid"></div>
 </div>
 <div class="actions scheduleActions">
+  <button class="btn secondary" onclick="publishNow()">Publish now</button>
   <button class="btn primary" onclick="savePlan()">Confirm and save schedule</button>
   <button class="btn ghost" onclick="clearComposer()">Clear post</button>
 </div>
@@ -163,12 +164,12 @@
   <div>
     <strong>Server-side post scheduler</strong>
     <p id="publisherHelp">Checking the persistent schedule queue…</p>
-    <p>The server keeps scheduled jobs running while this browser is closed. At the scheduled time, each job is marked ready. Social-network publishing requires that platform’s official API and account authorization.</p>
+    <p>The server keeps scheduled jobs running while this browser is closed. At the scheduled time, it attempts automatic publishing through the connected official API. Current text-only adapters: X profiles, LinkedIn pages, and Facebook Pages. Unsupported destinations or API errors are marked failed with an explanation.</p>
   </div>
 </div>
 </section>
 <section class="card queueCard"><div class="sectiontitle"><h2>Scheduled posts</h2><span class="pill"><span id="queueCount">0</span></span></div><div id="scheduleList" class="list"></div></section><footer class="foot">smpost</footer></main><script>
-var KEY='smp_workspace_v1',DB='smp_media_v1',SEARCH_KEY='smp_search_api_v1',SCHEDULE_OWNER_KEY='smp_schedule_owner_v1',SEARCH_API=localStorage.getItem(SEARCH_KEY)||'https://smpost-search-api.mycamp.workers.dev',SCHEDULE_READY=false,state={posts:[],destinations:[],labels:{}},mediaFiles=[],selectedDestinationIds=new Set(),searchResults=[];
+var KEY='smp_workspace_v1',DB='smp_media_v1',SEARCH_KEY='smp_search_api_v1',SCHEDULE_OWNER_KEY='smp_schedule_owner_v1',SEARCH_API=localStorage.getItem(SEARCH_KEY)||'https://smpost-search-api.mycamp.workers.dev',SCHEDULE_READY=false,PUBLISHING_ADAPTERS={},state={posts:[],destinations:[],labels:{}},mediaFiles=[],selectedDestinationIds=new Set(),searchResults=[];
 function $(id){return document.getElementById(id)}function uid(){return self.crypto&&crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2)}function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}function names(p){return {facebook:'Facebook',instagram:'Instagram',tiktok:'TikTok',telegram:'Telegram',x:'X',linkedin:'LinkedIn',youtube:'YouTube',pinterest:'Pinterest',other:'Other'}[p]||p}
 function today(){var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
 function scheduleOwnerToken(){var token=localStorage.getItem(SCHEDULE_OWNER_KEY);if(token)return token;var bytes=new Uint8Array(32);crypto.getRandomValues(bytes);token=Array.from(bytes,function(b){return b.toString(16).padStart(2,'0')}).join('');localStorage.setItem(SCHEDULE_OWNER_KEY,token);return token}
@@ -186,7 +187,7 @@ function dests(p){return state.destinations.filter(function(d){return d.platform
 function toggleDestination(id,on){if(on)selectedDestinationIds.add(id);else selectedDestinationIds.delete(id)}
 function renderPickers(){renderDests()}
 function renderDests(){var box=$('destList');if(!box)return;if(!state.destinations.length){box.innerHTML='<div class="empty">No destinations saved yet.</div>';return}box.innerHTML=state.destinations.map(function(d){var checked=selectedDestinationIds.has(d.id);return '<label class="destrow platform-'+esc(d.platform)+'"><input type="checkbox" '+(checked?'checked':'')+' onchange="toggleDestination(\''+d.id+'\',this.checked)"><span class="destname"><strong>'+esc(d.name)+'</strong><small>'+esc(d.type||'destination')+' · '+esc(d.url)+'</small></span><span class="networkBadge">'+esc(names(d.platform))+'</span><button type="button" class="btn danger smallbtn" onclick="event.preventDefault();removeDest(\''+d.id+'\')">×</button></label>'}).join('')}
-function renderSlots(){var box=$('scheduleList'),posts=state.posts||[];if(!box)return;$('queueCount').textContent=posts.length;box.innerHTML=posts.length?posts.map(function(p){var slot=(p.schedule||[])[0],repeat=p.recurrence&&p.recurrence.mode==='daily'?'Daily · '+p.recurrence.times.length+' times/day':p.recurrence&&p.recurrence.mode==='dates'?'Selected dates · '+p.recurrence.dates.length+' date(s)':p.recurrence&&p.recurrence.times&&p.recurrence.times.length>1?'Multiple times · '+p.recurrence.times.length+' per date':'One-time',when=slot?new Date(slot.when).toLocaleString():'Not scheduled',targets=(p.destinations||[]).map(function(id){var d=state.destinations.find(function(x){return x.id===id});return d?d.name:'Saved destination'}).join(', '),statuses=Array.from(new Set((p.schedule||[]).map(function(s){var status=s.serverStatus||'local only';return status==='ready_to_publish'?'due · ready for manual publishing':status}))).join(', '),errors=(p.schedule||[]).map(function(s){return s.serverError}).filter(Boolean);return '<div class="item"><div><strong>'+esc((p.caption||'Media post').slice(0,100))+'</strong><div class="meta">'+esc(repeat)+' · first: '+esc(when)+' · '+esc(targets)+' · delivery: '+esc(statuses)+(errors.length?' · '+esc(errors[0]):'')+'</div></div><div class="item-actions"><button class="btn danger smallbtn" onclick="deletePost(\''+p.id+'\')">Delete</button></div></div>'}).join(''):'<div class="empty">No scheduled posts yet.</div>'}
+function renderSlots(){var box=$('scheduleList'),posts=state.posts||[];if(!box)return;$('queueCount').textContent=posts.length;box.innerHTML=posts.length?posts.map(function(p){var slot=(p.schedule||[])[0],repeat=p.recurrence&&p.recurrence.mode==='daily'?'Daily · '+p.recurrence.times.length+' times/day':p.recurrence&&p.recurrence.mode==='dates'?'Selected dates · '+p.recurrence.dates.length+' date(s)':p.recurrence&&p.recurrence.times&&p.recurrence.times.length>1?'Multiple times · '+p.recurrence.times.length+' per date':'One-time',when=slot?new Date(slot.when).toLocaleString():'Not scheduled',targets=(p.destinations||[]).map(function(id){var d=state.destinations.find(function(x){return x.id===id});return d?d.name:'Saved destination'}).join(', '),statuses=Array.from(new Set((p.schedule||[]).map(function(s){var status=s.serverStatus||'local only';return ({scheduled:'scheduled',publishing:'publishing now',published:'published automatically',failed:'failed',cancelled:'cancelled',ready_to_publish:'due'}[status]||status)}))).join(', '),errors=(p.schedule||[]).map(function(s){return s.serverError}).filter(Boolean);return '<div class="item"><div><strong>'+esc((p.caption||'Media post').slice(0,100))+'</strong><div class="meta">'+esc(repeat)+' · first: '+esc(when)+' · '+esc(targets)+' · delivery: '+esc(statuses)+(errors.length?' · '+esc(errors[0]):'')+'</div></div><div class="item-actions"><button class="btn danger smallbtn" onclick="deletePost(\''+p.id+'\')">Delete</button></div></div>'}).join(''):'<div class="empty">No scheduled posts yet.</div>'}
 $('caption').addEventListener('input',function(){$('charCount').textContent=$('caption').value.length+' / 10,000'});
 $('files').addEventListener('change',async function(e){var files=Array.from(e.target.files);if(files.length+mediaFiles.length>15){alert('Choose a maximum of 15 media files per post.');e.target.value='';return}for(var file of files){if(!/^(image\/(jpeg|png|gif|webp)|video\/(mp4|quicktime|webm))$/.test(file.type)){alert('Unsupported media: '+file.name);continue}if(file.size>150*1024*1024){alert('File exceeds 150 MB: '+file.name);continue}try{mediaFiles.push(await putFile(file))}catch(err){alert('Could not save file in browser storage: '+err.message)}}e.target.value='';await renderMedia()});
 async function renderMedia(){var box=$('mediaPreview');box.innerHTML='';for(var f of mediaFiles){var data=await getFile(f.id),el=document.createElement('div');el.className='thumb';if(data){var src=URL.createObjectURL(data.blob),node=document.createElement(data.type.indexOf('video/')===0?'video':'img');node.src=src;if(node.tagName==='VIDEO')node.muted=true;el.appendChild(node)}var b=document.createElement('button');b.textContent='×';b.onclick=async function(id){await delFile(id);mediaFiles=mediaFiles.filter(function(x){return x.id!==id});renderMedia()} .bind(null,f.id);el.appendChild(b);box.appendChild(el)}}
@@ -212,7 +213,7 @@ async function savePlan(){
     var built=getSchedule();
     if(!await checkSearchService()||!SCHEDULE_READY)throw Error('The server-side schedule queue is not ready.');
     var summary=built.recurrence.mode==='daily'?'daily at '+built.recurrence.times.join(', '):built.recurrence.mode==='dates'?'on '+built.recurrence.dates.join(', ')+' at '+built.recurrence.times.join(', '):'on '+built.recurrence.date+' at '+built.recurrence.times.join(', ');
-    var note='The server triggers each scheduled job even when this browser is closed. When due, it becomes ready for manual publishing; smpost does not currently post to social networks automatically.';
+    var note='The Worker attempts automatic publishing at each selected time. A post is marked published only after the platform accepts it. Supported destination type and valid API credentials are required.';
     if(!confirm('Save this post schedule on the server?\n\nSchedule: '+summary+'\nDestinations: '+selectedDestinationIds.size+'\n\n'+note))return;
     var created=[];
     try{for(var slot of built.schedule){var dest=state.destinations.find(function(item){return item.id===slot.destinationId});if(!dest)throw Error('A selected destination was removed.');var result=await scheduleApiRequest('/api/schedules',{method:'POST',body:JSON.stringify({title:'',body:caption,network:dest.platform,target_type:dest.type,target_url:dest.url,scheduled_at:slot.when})});slot.jobId=result.id;slot.serverStatus=result.status;created.push(result.id)}}catch(err){for(var id of created){try{await scheduleApiRequest('/api/schedules/'+encodeURIComponent(id),{method:'DELETE'})}catch(ignore){}}throw Error('The server could not save the complete schedule. '+err.message)}
@@ -220,14 +221,63 @@ async function savePlan(){
     state.posts.unshift(post);
     if(!persist()){for(var job of created){try{await scheduleApiRequest('/api/schedules/'+encodeURIComponent(job),{method:'DELETE'})}catch(ignore){}}state.posts.shift();return}
     $('caption').value='';$('charCount').textContent='0 / 10,000';$('mediaPreview').innerHTML='';$('files').value='';selectedDestinationIds.clear();
-    $('composeMsg').textContent='Saved on the server. The schedule will trigger at the selected time and mark the post ready for manual publishing. It will not automatically publish to a social network.';
+    $('composeMsg').textContent='Saved on the server. The Worker will attempt automatic publishing at the selected times. Check the delivery status below.';
     await refreshScheduleStatuses();render();
+  }catch(e){$('composeMsg').textContent=e.message}
+}
+async function publishNow(){
+  try{
+    var caption=$('caption').value.trim();
+    if(!caption)throw Error('Write the text you want to publish now.');
+    if(mediaFiles.length)throw Error('Instant publishing currently supports text only. Remove media files first.');
+    var destinations=Array.from(selectedDestinationIds).map(function(id){return state.destinations.find(function(item){return item.id===id})}).filter(Boolean);
+    if(!destinations.length)throw Error('Select at least one destination.');
+    var supported=destinations.filter(function(dest){return (dest.platform==='x'&&dest.type==='profile')||(dest.platform==='linkedin'&&(dest.type==='page'||dest.type==='group'))||(dest.platform==='facebook'&&dest.type==='page')});
+    if(supported.length!==destinations.length)throw Error('Instant automatic publishing currently supports X profiles, LinkedIn pages, and Facebook Pages only. Remove unsupported destinations.');
+    var used={};
+    for(var dest of destinations){if(used[dest.platform])throw Error('Select only one destination per platform. The Worker uses one API-authorized account per platform.');used[dest.platform]=true}
+    if(!await checkSearchService()||!SCHEDULE_READY)throw Error('The server-side scheduler is not ready.');
+    var slots=destinations.map(function(dest){return {id:uid(),when:new Date(Date.now()+5000).toISOString(),status:'planned',platform:dest.platform,destinationId:dest.id,destinationName:dest.name}});
+    var created=[];
+    try{
+      for(var i=0;i<slots.length;i++){
+        var slot=slots[i],dest=destinations[i];
+        var result=await scheduleApiRequest('/api/schedules',{method:'POST',body:JSON.stringify({title:'',body:caption,network:dest.platform,target_type:dest.type,target_url:dest.url,scheduled_at:slot.when})});
+        slot.jobId=result.id;slot.serverStatus=result.status;created.push(result.id);
+      }
+    }catch(err){
+      for(var id of created){try{await scheduleApiRequest('/api/schedules/'+encodeURIComponent(id),{method:'DELETE'})}catch(ignore){}}
+      throw Error('The Worker could not queue the immediate post. '+err.message);
+    }
+    var post={id:uid(),title:'Immediate post',caption:caption,platforms:Array.from(new Set(destinations.map(function(d){return d.platform}))),media:[],destinations:destinations.map(function(d){return d.id}),schedule:slots,recurrence:{mode:'immediate'},createdAt:new Date().toISOString(),status:'server-scheduled'};
+    state.posts.unshift(post);
+    if(!persist()){
+      for(var job of created){try{await scheduleApiRequest('/api/schedules/'+encodeURIComponent(job),{method:'DELETE'})}catch(ignore){}}
+      state.posts.shift();return;
+    }
+    $('caption').value='';$('charCount').textContent='0 / 10,000';selectedDestinationIds.clear();render();
+    $('composeMsg').textContent='Immediate automatic publish attempt queued. Checking the platform response…';
+    var latest=[];
+    for(var attempt=0;attempt<8;attempt++){
+      await new Promise(function(resolve){setTimeout(resolve,750)});
+      latest=await refreshScheduleStatuses();
+      var current=slots.map(function(slot){return (state.posts.find(function(p){return p.id===post.id}).schedule.find(function(s){return s.id===slot.id})||{}).serverStatus});
+      if(current.length&&current.every(function(status){return status==='published'||status==='failed'}))break;
+    }
+    var finalPost=state.posts.find(function(p){return p.id===post.id});
+    var finalSlots=finalPost?finalPost.schedule:[];
+    var published=finalSlots.filter(function(slot){return slot.serverStatus==='published'}).length;
+    var failed=finalSlots.filter(function(slot){return slot.serverStatus==='failed'});
+    if(finalSlots.length&&published===finalSlots.length)$('composeMsg').textContent='Published automatically. The platform confirmed '+published+' post(s).';
+    else if(failed.length)$('composeMsg').textContent=published+' published; '+failed.length+' failed. '+(failed[0].serverError||'See delivery status below.');
+    else $('composeMsg').textContent='Queued for immediate automatic publishing. The Worker has not returned a final platform result yet; the delivery status is shown below.';
+    render();
   }catch(e){$('composeMsg').textContent=e.message}
 }
 async function refreshScheduleStatuses(){try{var result=await scheduleApiRequest('/api/schedules');SCHEDULE_READY=true;updatePublisherHelp();applyRemoteScheduleStatuses(result.schedules||[]);return result.schedules||[]}catch(e){SCHEDULE_READY=false;updatePublisherHelp();return []}}function clearComposer(){if(!confirm('Clear this post?'))return;mediaFiles.forEach(function(x){delFile(x.id)});mediaFiles=[];selectedDestinationIds.clear();$('caption').value='';$('charCount').textContent='0 / 10,000';$('mediaPreview').innerHTML='';$('files').value='';$('composeMsg').textContent='';render()}
 function setConnection(ok,message){var dot=$('connectionDot');dot.classList.toggle('online',!!ok);$('connectionStatus').textContent=message}
-function updatePublisherHelp(){var node=$('publisherHelp');if(!node)return;node.textContent=SCHEDULE_READY?'Ready: the server stores schedules and triggers them at the selected time. Due posts are marked ready for manual publishing. Automatic social-network posting is not connected.':'Connect the server backend to enable timed scheduling. No Telegram bot or platform publishing secret is required.'}
-function connectSearchBackend(){var value=$('searchBackendUrl').value.trim().replace(/\/+$/,'');try{var parsed=new URL(value);if(parsed.protocol!=='https:')throw Error('Use an HTTPS backend URL.');SEARCH_API=parsed.origin;localStorage.setItem(SEARCH_KEY,SEARCH_API);checkSearchService()}catch(e){setConnection(false,e.message||'Enter a valid backend URL.')}}async function checkSearchService(){if(!SEARCH_API){$('searchBackendUrl').value='';SCHEDULE_READY=false;updatePublisherHelp();setConnection(false,'Connect your backend to enable search and scheduling.');return false}$('searchBackendUrl').value=SEARCH_API;setConnection(false,'Checking backend and schedule queue…');try{var response=await fetch(SEARCH_API+'/api/status',{method:'GET',headers:{Accept:'application/json'},cache:'no-store'});var data=await response.json();if(!response.ok)throw Error(data.error||'HTTP '+response.status);if(!data.search_configured)throw Error('Search provider is not configured.');try{var queue=await scheduleApiRequest('/api/schedules');SCHEDULE_READY=true;updatePublisherHelp();applyRemoteScheduleStatuses(queue.schedules||[]);setConnection(true,'Search connected · server scheduler ready.')}catch(err){SCHEDULE_READY=false;updatePublisherHelp();setConnection(true,'Search connected, but scheduler is unavailable: '+err.message)}return true}catch(e){SCHEDULE_READY=false;updatePublisherHelp();setConnection(false,'Cannot reach the configured backend: '+e.message);return false}}
+function updatePublisherHelp(){var node=$('publisherHelp');if(!node)return;if(!SCHEDULE_READY){node.textContent='Connect the server backend to enable timed scheduling.';return}var labels={x:'X',linkedin:'LinkedIn',facebook_page:'Facebook Pages'},enabled=Object.keys(labels).filter(function(key){return !!PUBLISHING_ADAPTERS[key]}).map(function(key){return labels[key]});node.textContent=enabled.length?'Scheduler ready. Automatic publishing credentials are detected for '+enabled.join(', ')+'. The Worker attempts each due post and records published or failed from the platform response.':'Scheduler ready. Automatic publishing attempts run at the selected times, but no X, LinkedIn, or Facebook Page API credentials are configured on this Worker.'}
+function connectSearchBackend(){var value=$('searchBackendUrl').value.trim().replace(/\/+$/,'');try{var parsed=new URL(value);if(parsed.protocol!=='https:')throw Error('Use an HTTPS backend URL.');SEARCH_API=parsed.origin;localStorage.setItem(SEARCH_KEY,SEARCH_API);checkSearchService()}catch(e){setConnection(false,e.message||'Enter a valid backend URL.')}}async function checkSearchService(){if(!SEARCH_API){$('searchBackendUrl').value='';SCHEDULE_READY=false;updatePublisherHelp();setConnection(false,'Connect your backend to enable search and scheduling.');return false}$('searchBackendUrl').value=SEARCH_API;setConnection(false,'Checking backend and schedule queue…');try{var response=await fetch(SEARCH_API+'/api/status',{method:'GET',headers:{Accept:'application/json'},cache:'no-store'});var data=await response.json();if(!response.ok)throw Error(data.error||'HTTP '+response.status);if(!data.search_configured)throw Error('Search provider is not configured.');PUBLISHING_ADAPTERS=data.publishing_adapters||{};updatePublisherHelp();try{var queue=await scheduleApiRequest('/api/schedules');SCHEDULE_READY=true;updatePublisherHelp();applyRemoteScheduleStatuses(queue.schedules||[]);setConnection(true,'Search connected · server scheduler ready.')}catch(err){SCHEDULE_READY=false;updatePublisherHelp();setConnection(true,'Search connected, but scheduler is unavailable: '+err.message)}return true}catch(e){SCHEDULE_READY=false;updatePublisherHelp();setConnection(false,'Cannot reach the configured backend: '+e.message);return false}}
 var PLATFORM_TYPES={
  facebook:[['group','Public groups'],['page','Pages']],
  instagram:[['profile','Public accounts (profiles)']],
