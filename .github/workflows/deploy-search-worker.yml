@@ -81,6 +81,32 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler deploy --config wrangler.toml
 
+      - name: Verify live scheduler and publisher readiness
+        if: steps.credentials.outputs.ready == 'true'
+        env:
+          WORKER_URL: https://smpost-search-api.mycamp.workers.dev
+        run: |
+          node --input-type=module <<'NODE'
+          import { randomBytes } from 'node:crypto';
+          import { appendFile } from 'node:fs/promises';
+          const base = process.env.WORKER_URL;
+          const statusResponse = await fetch(base + '/api/status', { cache: 'no-store' });
+          if (!statusResponse.ok) throw new Error('Live Worker status endpoint returned HTTP ' + statusResponse.status);
+          const status = await statusResponse.json();
+          if (!status.scheduler_configured) throw new Error('The Durable Object schedule binding is missing from the live Worker.');
+          const token = randomBytes(32).toString('hex');
+          const queueResponse = await fetch(base + '/api/schedules', {
+            headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' }, cache: 'no-store'
+          });
+          if (!queueResponse.ok) throw new Error('The live schedule queue returned HTTP ' + queueResponse.status);
+          const queue = await queueResponse.json();
+          if (!queue.publisher_ready || !status.publishing_adapters_configured) {
+            await appendFile(process.env.GITHUB_STEP_SUMMARY, '## Scheduler deployed, publishing not ready\n\nThe Durable Object queue is live, but the Worker has no Telegram Bot API publisher credential. Add the repository Actions secret `TELEGRAM_BOT_TOKEN` and rerun deployment. Schedule submissions are intentionally blocked until this credential exists.\n');
+            throw new Error('Telegram publisher is not configured. The queue is deployed, but automatic post delivery is not ready.');
+          }
+          await appendFile(process.env.GITHUB_STEP_SUMMARY, '## Scheduler and Telegram publisher verified\n\nThe live Worker reports a persistent schedule queue and a configured Telegram publisher.\n');
+          console.log('Live schedule queue and Telegram publisher are ready.');
+          NODE
       - name: Diagnose live destination search for education
         if: steps.credentials.outputs.ready == 'true'
         shell: bash
