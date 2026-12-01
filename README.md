@@ -15,14 +15,15 @@ The frontend is hosted by GitHub Pages, which serves static files and cannot run
 A hosting account and deployment authorization are required for any live backend. This repository is configured for Cloudflare Workers:
 
 1. Create or sign in to a Cloudflare account and enable its free \`workers.dev\` subdomain under **Workers & Pages**.
-2. In Cloudflare, create an account API token with **Edit Cloudflare Workers** permission. Copy the account ID from the Cloudflare dashboard.
-3. In GitHub, open **riobase/socialpost → Settings → Secrets and variables → Actions**. Add two repository secrets:
-   - \`CLOUDFLARE_API_TOKEN\` — the token from step 2.
-   - \`CLOUDFLARE_ACCOUNT_ID\` — the Cloudflare account ID.
-4. Open **Actions → Deploy smpost search backend → Run workflow**. The workflow deploys \`worker.mjs\` and prints the Worker URL in its run summary.
+2. In Cloudflare, create an account API token scoped to the same account as the account ID. It must include **D1:Edit** (to list/create the scheduler database and apply its schema) and **Workers Scripts:Edit** (to deploy the existing Worker). The older “Edit Cloudflare Workers” template alone does not grant D1 access. Copy the account ID from the Cloudflare dashboard.
+3. In GitHub, open **riobase/socialpost → Settings → Secrets and variables → Actions**. Add these repository secrets:
+   - CLOUDFLARE_API_TOKEN — the token from step 2.
+   - CLOUDFLARE_ACCOUNT_ID — the matching Cloudflare account ID.
+   - SCHEDULE_API_KEY — a long random secret (at least 32 random bytes), used only for server-to-server scheduler authentication. Never put it in the browser app or commit it.
+4. Open **Actions → Deploy smpost search backend → Run workflow**. The workflow verifies the Cloudflare token, provisions D1, applies the schema, stores the scheduler key as a Worker secret, and deploys the Worker.
 5. Open **https://riobase.github.io/socialpost/**, paste that Worker URL into **Search backend URL**, and choose **Connect backend**.
 
-After this one-time setup, pushes that change \`worker.mjs\` or \`wrangler.toml\` automatically redeploy the backend. The deployment workflow skips cleanly until the two secrets exist. The URL is stored in this browser only.
+After this one-time setup, pushes that change \`worker.mjs\` or \`wrangler.toml\` automatically redeploy the backend. The deployment workflow skips cleanly until the Cloudflare token and account ID exist; the D1 scheduler also requires the SCHEDULE_API_KEY secret. The URL is stored in this browser only.
 
 Cloudflare's official deployment instructions: https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/
 
@@ -38,7 +39,7 @@ Saved results retain their platform and destination type. Facebook post-result l
 
 ### Scheduling in the app
 
-The planner supports one date, a daily recurrence, or user-selected dates, plus a 24-hour grid from 00:00 to 23:00. Each checked hour creates a posting time. For example, check five hours to plan five daily slots. The current planner still saves its post plan and browser-uploaded media locally; it is not a cloud publishing scheduler.
+The planner supports one date, a daily recurrence, or user-selected dates, plus a 24-hour grid from 00:00 to 23:00. Each checked hour creates a posting time. For example, check five hours to plan five daily slots. The active GitHub Pages planner still saves its post plan and browser-uploaded media locally; it is not connected to the D1 schedule API. The Worker queue is backend scaffolding only: its cron marks due jobs as due_unpublished and does not publish to a platform. Do not treat either feature as automatic publishing.
 
 ### Search limitations
 

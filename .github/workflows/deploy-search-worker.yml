@@ -50,9 +50,32 @@ jobs:
             echo "No Render service or Brave API key is used."
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Require scheduler API key
+        if: steps.credentials.outputs.ready == 'true' && steps.credentials.outputs.scheduler_key != 'true'
+        shell: bash
+        run: |
+          {
+            echo "## Scheduler deployment blocked: missing secret"
+            echo
+            echo "The repository secret SCHEDULE_API_KEY is not configured. Add it under Settings → Secrets and variables → Actions."
+            echo "Use a long random value (at least 32 random bytes). The deployment workflow installs it as a Cloudflare Worker secret."
+            echo "Do not put this key in index.html, localStorage, or any browser-facing configuration."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::SCHEDULE_API_KEY is required before deploying the D1 scheduler."
+          exit 1
+
       - name: Install Wrangler
         if: steps.credentials.outputs.ready == 'true'
         run: npm install --global wrangler@4
+
+      - name: Verify Cloudflare token
+        if: steps.credentials.outputs.ready == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          npx wrangler whoami
 
       - name: Provision persistent D1 schedule database
         if: steps.credentials.outputs.ready == 'true'
@@ -63,10 +86,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npx wrangler d1 list --json > /tmp/d1-list.json
+          if ! npx wrangler d1 list --json > /tmp/d1-list.json 2> /tmp/d1-list.err; then
+            cat /tmp/d1-list.err
+            {
+              echo "## Cloudflare D1 authorization failed"
+              echo
+              echo "The Cloudflare token could not list D1 databases. Grant account-level D1:Edit to CLOUDFLARE_API_TOKEN and verify CLOUDFLARE_ACCOUNT_ID points to the same account."
+              echo "The token also needs Workers Scripts:Edit to deploy the existing Worker."
+              echo "See Cloudflare's current permission guide: https://developers.cloudflare.com/fundamentals/api/reference/permissions/"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           DB_ID="$(node -e 'const fs=require("fs");const x=JSON.parse(fs.readFileSync("/tmp/d1-list.json","utf8"));const a=Array.isArray(x)?x:(x.result||[]);const d=a.find(v=>v.name==="smpost-schedules");if(d)process.stdout.write(d.uuid||d.database_id||"")')"
           if [[ -z "$DB_ID" ]]; then
-            npx wrangler d1 create smpost-schedules | tee /tmp/d1-create.txt
+            if ! npx wrangler d1 create smpost-schedules > /tmp/d1-create.txt 2>&1; then
+              cat /tmp/d1-create.txt
+              {
+                echo "## Cloudflare D1 database creation failed"
+                echo
+                echo "Grant account-level D1:Edit to CLOUDFLARE_API_TOKEN, confirm the account ID, and check the account's D1 database limits."
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            cat /tmp/d1-create.txt
             DB_ID="$(sed -nE 's/.*database_id[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' /tmp/d1-create.txt | head -n1)"
           fi
           if [[ -z "$DB_ID" ]]; then echo "Could not resolve D1 database ID"; exit 1; fi
