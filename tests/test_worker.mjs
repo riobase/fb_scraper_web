@@ -1361,7 +1361,7 @@ test("Telegram rate limits requeue posts using retry_after", async () => {
     await pending;
     assert.equal(outcome.args[0], "scheduled");
     assert.equal(outcome.args[1], "2029-01-01T00:01:30.000Z");
-    assert.match(outcome.args[6], /Too Many Requests/);
+    assert.match(outcome.args[5], /Too Many Requests/);
   } finally {
     globalThis.fetch = original;
   }
