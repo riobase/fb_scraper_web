@@ -1747,6 +1747,28 @@ export class ScheduleQueue {
     else await this.storage.deleteAlarm();
   }
 
+  // Jobs that became due while the bot secret was absent remain recoverable.
+  // Once the secret is added, the next app refresh re-arms those jobs.
+  async requeuePublisherBlockedJobs() {
+    if (!this.env || !this.env.TELEGRAM_BOT_TOKEN) return 0;
+    const entries = await this.jobs();
+    const now = new Date().toISOString();
+    let requeued = 0;
+    for (const [key, job] of entries) {
+      if (!job || job.status !== "due_unpublished" ||
+          !/Telegram bot is not configured on the Worker/i.test(String(job.last_error || ""))) continue;
+      job.status = "scheduled";
+      job.scheduled_at = now;
+      job.claimed_at = null;
+      job.last_error = null;
+      job.requeued_at = now;
+      await this.storage.put(key, job);
+      requeued += 1;
+    }
+    if (requeued) await this.armNext();
+    return requeued;
+  }
+
   async fetch(request) {
     const origin = request.headers.get("Origin") || "";
     const ownerId = String(request.headers.get("X-Schedule-Owner") || "");
@@ -1757,11 +1779,16 @@ export class ScheduleQueue {
     const url = new URL(request.url);
 
     if (request.method === "GET") {
+      const requeued = await this.requeuePublisherBlockedJobs();
       const schedules = (await this.jobs()).map(([, job]) => job)
         .filter((job) => job && job.owner_id === ownerId)
         .sort((a, b) => Date.parse(a.scheduled_at) - Date.parse(b.scheduled_at))
         .slice(0, 200);
-      return responseJson({ schedules, publisher_ready: !!this.env.TELEGRAM_BOT_TOKEN }, 200, origin);
+      return responseJson({
+        schedules,
+        publisher_ready: !!(this.env && this.env.TELEGRAM_BOT_TOKEN),
+        requeued
+      }, 200, origin);
     }
 
     if (request.method === "POST") {
@@ -1779,14 +1806,19 @@ export class ScheduleQueue {
         return responseJson({ error: "Provide post text and a future timezone-aware scheduled_at." }, 400, origin);
       }
       if (network !== "telegram") return responseJson({ error: "Automatic publishing is currently implemented only for Telegram. This destination cannot be automatically published." }, 422, origin);
-      if (!this.env.TELEGRAM_BOT_TOKEN) return responseJson({ error: "Telegram publishing is not enabled on this Worker. Configure the TELEGRAM_BOT_TOKEN secret first." }, 503, origin);
       if (!telegramUsernameFromUrl(target && target.href)) return responseJson({ error: "Telegram scheduled publishing requires a public t.me username URL. Private invite links cannot be published to by a bot." }, 400, origin);
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
       const job = { id, title, body, network, target_url: target.href, scheduled_at: parsed.toISOString(), status: "scheduled", created_at: now, owner_id: ownerId, due_at: null, last_error: null, attempts: 0, claimed_at: null, published_at: null, platform_message_id: null };
       await this.storage.put("job:" + id, job);
       await this.armNext();
-      return responseJson({ ok: true, id, status: "scheduled", scheduled_at: job.scheduled_at, publisher_ready: true }, 201, origin);
+      return responseJson({
+        ok: true,
+        id,
+        status: "scheduled",
+        scheduled_at: job.scheduled_at,
+        publisher_ready: !!(this.env && this.env.TELEGRAM_BOT_TOKEN)
+      }, 201, origin);
     }
 
     if (request.method === "DELETE") {

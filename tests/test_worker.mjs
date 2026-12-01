@@ -1233,16 +1233,52 @@ test("Durable Object queue stores future Telegram jobs and isolates browser owne
   assert.equal((await other.json()).schedules.length, 0);
 });
 
-test("Durable Object queue refuses Telegram jobs without a bot token", async () => {
+test("Durable Object queue accepts future Telegram jobs before the publisher secret exists", async () => {
   const storage = fakeScheduleStorage();
   const queue = new ScheduleQueue({ storage }, {});
   const r = await queue.fetch(new Request("https://queue.internal/api/schedules", {
     method: "POST", headers: { ...origin.headers, "X-Schedule-Owner": "a".repeat(64), "Content-Type": "application/json" },
     body: JSON.stringify({ body: "Hello", network: "telegram", target_url: "https://t.me/example_channel", scheduled_at: "2030-01-02T09:30:00+02:00" })
   }));
-  assert.equal(r.status, 503);
-  assert.match((await r.json()).error, /TELEGRAM_BOT_TOKEN/i);
-  assert.equal((await queue.jobs()).length, 0);
+  const payload = await r.json();
+  assert.equal(r.status, 201);
+  assert.equal(payload.publisher_ready, false);
+  assert.equal(payload.status, "scheduled");
+  assert.equal((await storage.get("job:" + payload.id)).status, "scheduled");
+  assert.ok(await storage.getAlarm());
+});
+
+test("Due jobs blocked by a missing Telegram token are retried after the token is configured", async () => {
+  const original = globalThis.fetch;
+  let sent = false;
+  globalThis.fetch = async (url, options) => {
+    assert.match(String(url), /^https:\/\/api\.telegram\.org\/botbot-token\/sendMessage$/);
+    sent = true;
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 732, chat: { id: -10012345 } } }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const storage = fakeScheduleStorage();
+  const env = {};
+  const queue = new ScheduleQueue({ storage }, env);
+  const old = new Date(Date.now() - 1000).toISOString();
+  const job = { id: "job-waiting-for-token", title: "", body: "Queue me", network: "telegram", target_url: "https://t.me/example_channel", scheduled_at: old, status: "scheduled", created_at: old, owner_id: "a".repeat(64), attempts: 0 };
+  await storage.put("job:" + job.id, job);
+  try {
+    await queue.alarm();
+    assert.equal((await storage.get("job:" + job.id)).status, "due_unpublished");
+    env.TELEGRAM_BOT_TOKEN = "bot-token";
+    const refreshed = await queue.fetch(new Request("https://queue.internal/api/schedules", {
+      headers: { ...origin.headers, "X-Schedule-Owner": "a".repeat(64) }
+    }));
+    const payload = await refreshed.json();
+    assert.equal(payload.publisher_ready, true);
+    assert.equal(payload.requeued, 1);
+    assert.equal((await storage.get("job:" + job.id)).status, "scheduled");
+    await queue.alarm();
+    const completed = await storage.get("job:" + job.id);
+    assert.equal(sent, true);
+    assert.equal(completed.status, "published");
+    assert.equal(completed.platform_message_id, "732");
+  } finally { globalThis.fetch = original; }
 });
 
 test("Durable Object queue rejects unsupported platforms, private invite links and timezone-less times", async () => {
