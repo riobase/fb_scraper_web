@@ -1274,7 +1274,7 @@ test("Durable Object alarm publishes due X text posts through the connected acco
     assert.equal(job.remote_id, "tweet-123");
     assert.equal(call.url, "https://api.x.com/2/tweets");
     assert.equal(call.options.headers.Authorization, "Bearer test-user-token");
-    assert.deepEqual(JSON.parse(call.options.body), { text:"Hello\\n\\nWorld" });
+    assert.deepEqual(JSON.parse(call.options.body), { text:"Hello\n\nWorld" });
   } finally { globalThis.fetch = original; }
 });
 
