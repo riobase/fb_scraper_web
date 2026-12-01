@@ -26,12 +26,18 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SCHEDULE_API_KEY: ${{ secrets.SCHEDULE_API_KEY }}
         shell: bash
         run: |
           if [[ -n "$CLOUDFLARE_API_TOKEN" && -n "$CLOUDFLARE_ACCOUNT_ID" ]]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ -n "$SCHEDULE_API_KEY" ]]; then
+            echo "scheduler_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "scheduler_key=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Explain one-time setup needed
@@ -82,7 +88,7 @@ jobs:
         run: npx wrangler d1 execute smpost-schedules --remote --file=migrations/0001_schedule_jobs.sql
 
       - name: Configure scheduler API key when supplied
-        if: steps.credentials.outputs.ready == 'true' && secrets.SCHEDULE_API_KEY != ''
+        if: steps.credentials.outputs.ready == 'true' && steps.credentials.outputs.scheduler_key == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
