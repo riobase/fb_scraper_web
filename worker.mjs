@@ -1667,6 +1667,41 @@ async function scheduleApi(request, env, url, origin) {
   const id = env.SCHEDULE_QUEUE.idFromName(ownerId);
   return env.SCHEDULE_QUEUE.get(id).fetch(forwarded);
 }
+async function publishScheduledJob(job, env) {
+  const text = [job.title, job.body].filter(Boolean).join("\n\n").trim();
+  if (!text) throw new Error("Post text is empty.");
+  let endpoint, headers, payload;
+  if (job.network === "x" && job.target_type === "profile") {
+    if (!env.X_ACCESS_TOKEN) throw new Error("X publishing is not connected. Configure X_ACCESS_TOKEN with an OAuth 2.0 user access token that has tweet.write permission.");
+    endpoint = "https://api.x.com/2/tweets";
+    headers = { Authorization: "Bearer " + env.X_ACCESS_TOKEN, "Content-Type": "application/json" };
+    payload = { text };
+  } else if (job.network === "linkedin" && (job.target_type === "page" || job.target_type === "group")) {
+    if (!env.LINKEDIN_ACCESS_TOKEN || !env.LINKEDIN_AUTHOR_URN) throw new Error("LinkedIn publishing is not connected. Configure LINKEDIN_ACCESS_TOKEN and LINKEDIN_AUTHOR_URN.");
+    endpoint = "https://api.linkedin.com/rest/posts";
+    headers = { Authorization: "Bearer " + env.LINKEDIN_ACCESS_TOKEN, "Content-Type": "application/json", "LinkedIn-Version": env.LINKEDIN_VERSION || "202601", "X-Restli-Protocol-Version": "2.0.0" };
+    payload = { author: env.LINKEDIN_AUTHOR_URN, commentary: text, visibility: "PUBLIC", distribution: { feedDistribution: "MAIN_FEED", targetEntities: [], thirdPartyDistributionChannels: [] }, lifecycleState: "PUBLISHED", isReshareDisabledByAuthor: false };
+  } else if (job.network === "facebook" && job.target_type === "page") {
+    if (!env.FACEBOOK_PAGE_ACCESS_TOKEN || !env.FACEBOOK_PAGE_ID) throw new Error("Facebook Page publishing is not connected. Configure FACEBOOK_PAGE_ACCESS_TOKEN and FACEBOOK_PAGE_ID.");
+    endpoint = "https://graph.facebook.com/v23.0/" + encodeURIComponent(env.FACEBOOK_PAGE_ID) + "/feed";
+    headers = { "Content-Type": "application/json" };
+    payload = { message: text, access_token: env.FACEBOOK_PAGE_ACCESS_TOKEN };
+  } else if (job.network === "facebook" && job.target_type === "group") {
+    throw new Error("Facebook Group auto-publishing is not supported by Meta's public Groups API.");
+  } else {
+    throw new Error("Automatic publishing is not implemented for " + job.network + " " + job.target_type + ".");
+  }
+  const response = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(20000) });
+  const raw = await response.text();
+  let result = {};
+  try { result = raw ? JSON.parse(raw) : {}; } catch (_) {}
+  if (!response.ok) {
+    const detail = result.message || (result.error && result.error.message) || raw || ("HTTP " + response.status);
+    throw new Error("Publishing API rejected the post (" + response.status + "): " + String(detail).slice(0, 500));
+  }
+  return { remote_id: result.id || result.post_id || response.headers.get("x-restli-id") || null, response_status: response.status };
+}
+
 export class ScheduleQueue {
   constructor(ctx, env) {
     this.ctx = ctx;
@@ -1772,9 +1807,21 @@ export class ScheduleQueue {
       const due = entries.filter(([, job]) => job && job.status === "scheduled" && Date.parse(job.scheduled_at) <= nowMs)
         .sort((a, b) => Date.parse(a[1].scheduled_at) - Date.parse(b[1].scheduled_at)).slice(0, 25);
       for (const [key, job] of due) {
-        job.status = "ready_to_publish"; job.claimed_at = null; job.due_at = now; job.triggered_at = now;
-        job.delivery_note = "The scheduled time has arrived. smpost does not publish to social networks automatically; publish this post manually from the saved destination.";
-        job.last_error = null; job.last_event = "schedule_triggered";
+        job.status = "publishing"; job.claimed_at = now; job.due_at = now; job.triggered_at = now;
+        job.attempts = Number(job.attempts || 0) + 1; job.last_error = null; job.last_event = "publishing_started";
+        await this.storage.put(key, job);
+        try {
+          const delivery = await publishScheduledJob(job, this.env || {});
+          job.status = "published"; job.published_at = new Date().toISOString(); job.remote_id = delivery.remote_id;
+          job.delivery_note = "Published automatically by the connected " + job.network + " account.";
+          job.last_event = "published"; job.last_error = null;
+        } catch (error) {
+          job.status = "failed"; job.failed_at = new Date().toISOString();
+          job.last_error = String(error && error.message ? error.message : "Publishing failed").slice(0, 700);
+          job.delivery_note = "Automatic publishing failed. Check the API credentials and error, then schedule again.";
+          job.last_event = "publishing_failed";
+        }
+        job.claimed_at = null;
         await this.storage.put(key, job);
       }
     } finally { await this.armNext(); }
@@ -1813,8 +1860,8 @@ export default {
         scheduler_auth: "browser-scoped private tokens",
         scheduler_interval: "persistent Durable Object alarm at the next scheduled time",
         scheduler_mode: "platform-neutral timed queue",
-        publishing_adapters_configured: false,
-        publishing_adapters: {}
+        publishing_adapters_configured: !!(env && (env.X_ACCESS_TOKEN || (env.LINKEDIN_ACCESS_TOKEN && env.LINKEDIN_AUTHOR_URN) || (env.FACEBOOK_PAGE_ACCESS_TOKEN && env.FACEBOOK_PAGE_ID))),
+        publishing_adapters: { x: !!(env && env.X_ACCESS_TOKEN), linkedin: !!(env && env.LINKEDIN_ACCESS_TOKEN && env.LINKEDIN_AUTHOR_URN), facebook_page: !!(env && env.FACEBOOK_PAGE_ACCESS_TOKEN && env.FACEBOOK_PAGE_ID), facebook_groups: false, instagram: false, tiktok: false, youtube: false, pinterest: false }
       };
       // Optional live probe used by deployment validation; normal status checks stay cheap.
       if (url.searchParams.get("probe") === "1") {
