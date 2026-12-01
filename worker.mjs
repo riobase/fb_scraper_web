@@ -1713,7 +1713,7 @@ async function publishTelegram(job, env) {
 }
 
 async function scheduleApi(request, env, url, origin) {
-  const supplied = String(request.headers.get("Authorization") || "").replace(/^Bearer\\s+/i, "").trim();
+  const supplied = String(request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
   if (!/^[A-Za-z0-9_-]{43,128}$/.test(supplied)) return responseJson({ error: "This browser has no valid schedule access token. Refresh the app to create one." }, 401, origin);
   if (!env || !env.SCHEDULE_QUEUE) return responseJson({ error: "Persistent schedule queue is not configured on this Worker." }, 503, origin);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(supplied));
@@ -1723,7 +1723,7 @@ async function scheduleApi(request, env, url, origin) {
   const body = ["GET", "HEAD"].includes(request.method) ? undefined : await request.arrayBuffer();
   const internalUrl = new URL(url.pathname + url.search, "https://schedule-queue.internal");
   const forwarded = new Request(internalUrl, { method: request.method, headers, body });
-  const id = env.SCHEDULE_QUEUE.idFromName("smpost-global-schedule-queue");
+  const id = env.SCHEDULE_QUEUE.idFromName(ownerId);
   return env.SCHEDULE_QUEUE.get(id).fetch(forwarded);
 }
 export class ScheduleQueue {
@@ -1751,6 +1751,9 @@ export class ScheduleQueue {
     const origin = request.headers.get("Origin") || "";
     const ownerId = String(request.headers.get("X-Schedule-Owner") || "");
     if (!/^[a-f0-9]{64}$/i.test(ownerId)) return responseJson({ error: "Invalid schedule owner." }, 401, origin);
+    const boundOwner = await this.storage.get("owner");
+    if (!boundOwner) await this.storage.put("owner", ownerId);
+    else if (boundOwner !== ownerId) return responseJson({ error: "This schedule queue belongs to another browser." }, 403, origin);
     const url = new URL(request.url);
 
     if (request.method === "GET") {
@@ -1772,7 +1775,7 @@ export class ScheduleQueue {
       try { target = new URL(targetUrl); } catch (_) { target = null; }
       const when = String(payload.scheduled_at || "");
       const parsed = new Date(when);
-      if ((!title && !body) || !when || Number.isNaN(parsed.getTime()) || !/(Z|[+-]\\d\\d:\\d\\d)$/i.test(when) || parsed.getTime() <= Date.now()) {
+      if ((!title && !body) || !when || Number.isNaN(parsed.getTime()) || !/(Z|[+-]\d\d:\d\d)$/i.test(when) || parsed.getTime() <= Date.now()) {
         return responseJson({ error: "Provide post text and a future timezone-aware scheduled_at." }, 400, origin);
       }
       if (network !== "telegram") return responseJson({ error: "Automatic publishing is currently implemented only for Telegram. This destination cannot be automatically published." }, 422, origin);

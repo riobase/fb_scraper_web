@@ -19,12 +19,12 @@ A hosting account and deployment authorization are required for any live backend
 3. In GitHub, open **riobase/socialpost → Settings → Secrets and variables → Actions**. Add these repository secrets:
    - CLOUDFLARE_API_TOKEN — the token from step 2.
    - CLOUDFLARE_ACCOUNT_ID — the matching Cloudflare account ID.
-4. Open **Actions → Deploy smpost search backend → Run workflow**. The workflow verifies the Cloudflare token, provisions D1, applies the schema, stores the scheduler key as a Worker secret, and deploys the Worker.
+4. Open **Actions → Deploy smpost search backend → Run workflow**. The workflow verifies the Cloudflare token, deploys the Worker and provisions its SQLite-backed Durable Object queue.
 5. Open **https://riobase.github.io/socialpost/**, paste that Worker URL into **Search backend URL**, and choose **Connect backend**.
 
 After this one-time setup, pushes that change \`worker.mjs\` or \`wrangler.toml\` automatically redeploy the backend. The deployment workflow skips cleanly until the Cloudflare token and account ID exist; the schedule queue uses private browser-scoped tokens; Telegram publishing also needs the `TELEGRAM_BOT_TOKEN` secret. The URL is stored in this browser only.
 
-Cloudflare's official deployment instructions: https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/\n\nThe queue is implemented with SQLite-backed Durable Objects and alarms, which persist jobs and wake the object at each scheduled time. Cloudflare docs: https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/ and https://developers.cloudflare.com/durable-objects/api/alarms/.
+Cloudflare's official deployment instructions: https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/\n\nThe queue uses SQLite-backed Durable Objects and persistent alarms: https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/ and https://developers.cloudflare.com/durable-objects/api/alarms/.\n\nThe queue is implemented with SQLite-backed Durable Objects and alarms, which persist jobs and wake the object at each scheduled time. Cloudflare docs: https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/ and https://developers.cloudflare.com/durable-objects/api/alarms/.
 
 ### Search options in the app
 

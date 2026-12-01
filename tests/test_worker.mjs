@@ -1204,7 +1204,7 @@ test("schedule API hashes browser token before forwarding to Durable Object", as
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
   const ownerId = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
   let forwardedOwner = null;
-  const namespace = { idFromName(name) { assert.equal(name, "smpost-global-schedule-queue"); return "queue-id"; }, get(id) { assert.equal(id, "queue-id"); return { async fetch(request) { forwardedOwner = request.headers.get("X-Schedule-Owner"); return new Response(JSON.stringify({ schedules: [], publisher_ready: true }), { headers: { "content-type": "application/json" } }); } }; } };
+  const namespace = { idFromName(name) { assert.equal(name, ownerId); return "queue-id"; }, get(id) { assert.equal(id, "queue-id"); return { async fetch(request) { forwardedOwner = request.headers.get("X-Schedule-Owner"); return new Response(JSON.stringify({ schedules: [], publisher_ready: true }), { headers: { "content-type": "application/json" } }); } }; } };
   const r = await worker.fetch(new Request("https://worker.example/api/schedules", { method: "GET", headers: { ...origin.headers, Authorization: "Bearer " + token } }), { SCHEDULE_QUEUE: namespace });
   assert.equal(r.status, 200);
   assert.equal(forwardedOwner, ownerId);
@@ -1267,7 +1267,7 @@ test("Durable Object alarm publishes a due Telegram post and records message ID"
   try {
     await queue.alarm();
     const job = await storage.get("job:job-telegram");
-    assert.deepEqual(requestBody, { chat_id: "@example_channel", text: "Announcement\\n\\nHello channel", disable_web_page_preview: true });
+    assert.deepEqual(requestBody, { chat_id: "@example_channel", text: ["Announcement", "", "Hello channel"].join("\n"), disable_web_page_preview: true });
     assert.equal(job.status, "published");
     assert.equal(job.platform_message_id, "731");
     assert.ok(job.published_at);
