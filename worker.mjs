@@ -1650,7 +1650,7 @@ function summarizeSearchSources(attempts) {
 const SCHEDULE_NETWORKS = new Set(["facebook", "instagram", "tiktok", "x", "linkedin", "youtube", "pinterest", "other"]);
 function scheduleTargetUrl(network, type, value) {
   if (!SCHEDULE_NETWORKS.has(network)) return "";
-  return network === "other" ? safePublicDirectoryUrl(value) : allowedDestinationUrl(value, type, type, value);
+  return network === "other" ? safePublicDirectoryUrl(value) : allowedDestinationUrl(value, network, type);
 }
 
 async function scheduleApi(request, env, url, origin) {
