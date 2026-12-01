@@ -48,7 +48,7 @@ Search results are publicly indexed web pages or links shared in public communit
 
 ## Scheduling versus publishing
 
-smpost stores and triggers scheduled jobs without Telegram or platform-specific tokens. A triggered job is marked `ready_to_publish`; this means the time arrived, not that the post was sent. The current Worker does not automatically publish to Facebook, Instagram, TikTok, X, LinkedIn, YouTube or Pinterest. Each platform needs its own approved publishing API, account authorization and supported destination type. Facebook Group auto-posting is not available through Meta's current public Groups API. Do not enter social passwords, session cookies or two-factor codes in smpost.
+smpost attempts automatic text publishing at the scheduled time for X, LinkedIn and Facebook Pages when their server-side API credentials are configured. Other platforms and Facebook Groups are not auto-published. Due jobs without credentials or a supported adapter are marked `failed`, never falsely reported as published. Do not enter social passwords, session cookies or two-factor codes in smpost.
 
 ## Tests
 
