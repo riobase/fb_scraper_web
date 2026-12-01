@@ -70,7 +70,7 @@ jobs:
             printf '%s' "$TELEGRAM_BOT_TOKEN" | npx wrangler secret put TELEGRAM_BOT_TOKEN
             echo "Telegram Bot API publisher configured."
           else
-            echo "Telegram publisher not configured; new Telegram schedules will be blocked until this secret is set."
+            echo "Persistent Telegram scheduling is enabled; automatic delivery will wait until TELEGRAM_BOT_TOKEN is configured."
           fi
 
       - name: Deploy Worker with persistent schedule alarms
