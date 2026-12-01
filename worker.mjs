@@ -1650,7 +1650,7 @@ function summarizeSearchSources(attempts) {
 async function scheduleApi(request, env, url, origin) {
   if (!env || !env.SCHEDULES_DB) return responseJson({ error: "Persistent schedule database is not configured." }, 503, origin);
   const expected = String(env.SCHEDULE_API_KEY || "");
-  const supplied = String(request.headers.get("Authorization") || "").replace(/^Bearer\\s+/i, "");
+  const supplied = String(request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
   if (!expected) return responseJson({ error: "Scheduler authentication is not configured." }, 503, origin);
   const expectedHash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(expected));
   const suppliedHash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(supplied));
@@ -1678,7 +1678,7 @@ async function scheduleApi(request, env, url, origin) {
     const when = String(payload.scheduled_at || "");
     const parsed = new Date(when);
     if ((!title && !body) || !allowedNetworks.has(network) || !target || target.protocol !== "https:" ||
-        !when || Number.isNaN(parsed.getTime()) || !/(Z|[+-]\\d\\d:\\d\\d)$/i.test(when)) {
+        !when || Number.isNaN(parsed.getTime()) || !/(Z|[+-]\d\d:\d\d)$/i.test(when)) {
       return responseJson({ error: "Provide post text, a supported platform, an HTTPS destination, and a timezone-aware scheduled_at." }, 400, origin);
     }
     const id = crypto.randomUUID();
